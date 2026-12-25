@@ -1,0 +1,1128 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TimeFlow - Quản lý công việc & thời gian</title>
+  <meta name="description" content="TimeFlow là ứng dụng quản lý công việc, lịch biểu, Pomodoro, thống kê và báo cáo thời gian dành cho cá nhân và nhóm." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a href="#mainContent" class="skip-link">Chuyển đến nội dung chính</a>
+  <!-- AUTH VIEW -->
+  <div class="auth-wrapper hidden" id="authView">
+    <div class="auth-card">
+      <div class="auth-brand-panel">
+        <div class="brand">
+          <div class="brand-logo">TF</div>
+          <div class="brand-text">
+            <span class="brand-name">TimeFlow</span>
+            <span class="brand-sub">Team Time Management</span>
+          </div>
+        </div>
+        <h1>Tổ chức công việc &amp; kiểm soát thời gian tập trung</h1>
+        <p class="auth-lead">
+          Quản lý tiến độ nhóm với phân quyền rõ ràng, lịch biểu tháng/tuần trực quan,
+          bộ đếm Pomodoro gắn công việc và báo cáo chi tiết xuất CSV/PDF.
+        </p>
+        <ul class="auth-features">
+          <li><i class="fa-solid fa-check" aria-hidden="true"></i> Phân quyền Admin / User với xác thực bảo mật</li>
+          <li><i class="fa-solid fa-check" aria-hidden="true"></i> Công việc con (checklist), bộ lọc &amp; cảnh báo quá hạn</li>
+          <li><i class="fa-solid fa-check" aria-hidden="true"></i> Lịch Tháng/Tuần &amp; Pomodoro lưu lịch sử SQLite</li>
+          <li><i class="fa-solid fa-check" aria-hidden="true"></i> Biểu đồ 7 ngày thật, xuất CSV tiếng Việt &amp; in PDF</li>
+        </ul>
+      </div>
+
+      <div class="auth-form-panel">
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="auth-tab active" id="tabLogin" role="tab" aria-selected="true" aria-controls="loginForm" data-auth-tab="login">Đăng nhập</button>
+          <button type="button" class="auth-tab" id="tabRegister" role="tab" aria-selected="false" aria-controls="registerForm" data-auth-tab="register">Đăng ký</button>
+        </div>
+
+        <form id="loginForm" class="auth-form" role="tabpanel" aria-labelledby="tabLogin" autocomplete="on">
+          <div class="field">
+            <label for="loginEmail">Email</label>
+            <input type="email" id="loginEmail" placeholder="name@timeflow.vn" required />
+          </div>
+          <div class="field">
+            <label for="loginPassword">Mật khẩu</label>
+            <input type="password" id="loginPassword" placeholder="Nhập mật khẩu" required />
+          </div>
+          <p class="form-error hidden" id="loginError"></p>
+          <button type="submit" class="primary-btn full-btn" id="loginSubmitBtn">
+            <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Đăng nhập
+          </button>
+          <p class="auth-hint">
+            Tài khoản Admin mặc định: <code>admin@timeflow.vn</code> / <code>Admin@123456</code>
+          </p>
+        </form>
+
+        <form id="registerForm" class="auth-form hidden" role="tabpanel" aria-labelledby="tabRegister" autocomplete="on">
+          <div class="field">
+            <label for="registerName">Họ và tên</label>
+            <input type="text" id="registerName" placeholder="Nguyễn Văn A" required minlength="2" />
+          </div>
+          <div class="field">
+            <label for="registerEmail">Email</label>
+            <input type="email" id="registerEmail" placeholder="name@example.com" required />
+          </div>
+          <div class="field">
+            <label for="registerPassword">Mật khẩu</label>
+            <input type="password" id="registerPassword" placeholder="Tối thiểu 6 ký tự" required minlength="6" />
+          </div>
+          <p class="form-error hidden" id="registerError"></p>
+          <button type="submit" class="primary-btn full-btn" id="registerSubmitBtn">
+            <i class="fa-solid fa-user-plus" aria-hidden="true"></i> Tạo tài khoản
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APP SHELL -->
+  <div class="app-shell hidden" id="appShell">
+    <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="Menu điều hướng chính">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-logo">TF</div>
+          <div class="brand-text">
+            <span class="brand-name">TimeFlow</span>
+            <span class="brand-sub" id="sidebarRoleLabel">Time Management</span>
+          </div>
+        </div>
+        <button class="sidebar-collapse" id="sidebarCollapse" type="button" title="Thu gọn / mở rộng sidebar" aria-label="Thu gọn sidebar" aria-expanded="true">
+          <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <nav class="menu" id="sidebarMenu">
+        <a class="nav-link active" href="#dashboard" data-view="dashboard" aria-current="page">
+          <i class="fa-solid fa-chart-line" aria-hidden="true"></i><span>Dashboard</span>
+        </a>
+        <a class="nav-link" href="#tasks" data-view="tasks">
+          <i class="fa-solid fa-list-check" aria-hidden="true"></i><span>Công việc</span>
+        </a>
+        <a class="nav-link" href="#calendar" data-view="calendar">
+          <i class="fa-regular fa-calendar-days" aria-hidden="true"></i><span>Lịch công việc</span>
+        </a>
+        <a class="nav-link" href="#timer" data-view="timer">
+          <i class="fa-solid fa-hourglass-half" aria-hidden="true"></i><span>Pomodoro</span>
+        </a>
+        <a class="nav-link" href="#statistics" data-view="statistics">
+          <i class="fa-solid fa-chart-pie" aria-hidden="true"></i><span>Thống kê</span>
+        </a>
+        <a class="nav-link" href="#reports" data-view="reports">
+          <i class="fa-solid fa-file-lines" aria-hidden="true"></i><span>Báo cáo</span>
+        </a>
+        <a class="nav-link" href="#notifications" data-view="notifications">
+          <i class="fa-regular fa-bell" aria-hidden="true"></i><span>Thông báo</span>
+          <em class="nav-badge hidden" id="navNotifBadge">0</em>
+        </a>
+        <a class="nav-link admin-only hidden" href="#users" data-view="users" id="navUsersLink">
+          <i class="fa-solid fa-users-gear" aria-hidden="true"></i><span>Thành viên</span>
+        </a>
+        <a class="nav-link" href="#profile" data-view="profile">
+          <i class="fa-regular fa-user" aria-hidden="true"></i><span>Hồ sơ</span>
+        </a>
+        <a class="nav-link" href="#settings" data-view="settings">
+          <i class="fa-solid fa-gear" aria-hidden="true"></i><span>Cài đặt</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="themeToggle" class="ghost-btn full-btn" type="button">
+          <i class="fa-solid fa-moon" aria-hidden="true"></i><span>Dark Mode</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="menuToggle" type="button" aria-label="Mở menu" aria-expanded="false" aria-controls="sidebar">
+            <i class="fa-solid fa-bars" aria-hidden="true"></i>
+          </button>
+          <div>
+            <h1 id="pageTitle">Dashboard</h1>
+            <p id="pageSubtitle">Tổng quan công việc, tiến độ và thời gian làm việc</p>
+          </div>
+        </div>
+
+        <div class="topbar-center">
+          <div class="search-box">
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <input type="search" id="searchInput" aria-label="Tìm kiếm công việc" placeholder="Tìm kiếm công việc..." autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="icon-btn notif-quick-btn" id="topbarNotifBtn" type="button" title="Thông báo" aria-label="Xem thông báo">
+            <i class="fa-regular fa-bell" aria-hidden="true"></i>
+            <span class="dot-badge hidden" id="topbarNotifBadge">0</span>
+          </button>
+          <div class="user-chip" id="userChip" role="button" tabindex="0" aria-label="Xem hồ sơ cá nhân" title="Xem hồ sơ">
+            <div class="avatar avatar-small" id="userAvatar">A</div>
+            <div class="user-chip-info">
+              <strong id="userName">Admin User</strong>
+              <small id="userEmail">admin@timeflow.vn</small>
+            </div>
+          </div>
+          <button class="ghost-btn icon-circle" id="logoutBtn" type="button" title="Đăng xuất" aria-label="Đăng xuất">
+            <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i>
+          </button>
+          <button class="primary-btn" id="openAddTaskBtn" type="button">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i><span>Thêm công việc</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content" id="mainContent" tabindex="-1">
+        <!-- VIEW: DASHBOARD -->
+        <section class="view active" id="view-dashboard" data-view-panel="dashboard">
+          <div class="hero-strip">
+            <div>
+              <p class="eyebrow" id="dashboardScopeLabel">Tổng quan cá nhân</p>
+              <h2>Quản lý thời gian tập trung &amp; theo dõi tiến độ theo thời gian thực</h2>
+              <div class="clock-row">
+                <i class="fa-regular fa-clock" aria-hidden="true"></i>
+                <span id="clock">--:--:--</span>
+                <span class="clock-date" id="clockDate"></span>
+              </div>
+            </div>
+            <div class="hero-strip-actions">
+              <button class="ghost-btn" id="heroReportBtn" type="button">
+                <i class="fa-solid fa-file-lines" aria-hidden="true"></i> Xem báo cáo
+              </button>
+              <button class="primary-btn" id="heroStartWorkBtn" type="button">
+                <i class="fa-solid fa-play" aria-hidden="true"></i> Bắt đầu làm việc
+              </button>
+            </div>
+          </div>
+
+          <div class="stats-grid">
+            <article class="stat-card stat-blue">
+              <div class="stat-top">
+                <span class="stat-icon"><i class="fa-solid fa-list-check" aria-hidden="true"></i></span>
+                <canvas class="sparkline" id="sparkTotal" width="96" height="32" aria-hidden="true"></canvas>
+              </div>
+              <p>Tổng công việc</p>
+              <strong id="totalTasks">0</strong>
+              <small id="totalTasksSub">Toàn bộ nhiệm vụ</small>
+            </article>
+
+            <article class="stat-card stat-green">
+              <div class="stat-top">
+                <span class="stat-icon"><i class="fa-solid fa-circle-check" aria-hidden="true"></i></span>
+                <canvas class="sparkline" id="sparkDone" width="96" height="32" aria-hidden="true"></canvas>
+              </div>
+              <p>Hoàn thành</p>
+              <strong id="doneTasks">0</strong>
+              <small id="doneTasksSub">0 hoàn thành hôm nay</small>
+            </article>
+
+            <article class="stat-card stat-cyan">
+              <div class="stat-top">
+                <span class="stat-icon"><i class="fa-solid fa-spinner" aria-hidden="true"></i></span>
+                <canvas class="sparkline" id="sparkDoing" width="96" height="32" aria-hidden="true"></canvas>
+              </div>
+              <p>Đang thực hiện</p>
+              <strong id="progressTasks">0</strong>
+              <small id="pendingTasksSub">0 đang chờ xử lý</small>
+            </article>
+
+            <article class="stat-card stat-red">
+              <div class="stat-top">
+                <span class="stat-icon"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i></span>
+                <canvas class="sparkline" id="sparkOverdue" width="96" height="32" aria-hidden="true"></canvas>
+              </div>
+              <p>Quá hạn</p>
+              <strong id="overdueTasks">0</strong>
+              <small>Cần ưu tiên xử lý</small>
+            </article>
+
+            <article class="stat-card stat-amber">
+              <div class="stat-top">
+                <span class="stat-icon"><i class="fa-regular fa-clock" aria-hidden="true"></i></span>
+                <canvas class="sparkline" id="sparkWork" width="96" height="32" aria-hidden="true"></canvas>
+              </div>
+              <p>Thời gian hôm nay</p>
+              <strong id="todayWorkTime">00:00:00</strong>
+              <small id="todayBreakSub">Nghỉ: 00:00:00</small>
+            </article>
+
+            <article class="stat-card stat-slate">
+              <div class="stat-top">
+                <span class="stat-icon"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i></span>
+                <canvas class="sparkline" id="sparkPerf" width="96" height="32" aria-hidden="true"></canvas>
+              </div>
+              <p>Hiệu suất</p>
+              <strong id="chartValue">0%</strong>
+              <small id="onTimeRateSub">Đúng hạn: 0%</small>
+            </article>
+          </div>
+
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head">
+                <h3>Tiến độ hoàn thành</h3>
+                <span class="muted-tag" id="dashOnTimeTag">Đúng hạn: 0%</span>
+              </div>
+              <div class="donut-layout">
+                <div class="progress-chart-ring" id="donutChart">
+                  <div class="progress-chart-center">
+                    <strong id="chartValueCenter">0%</strong>
+                    <span>Hoàn thành</span>
+                  </div>
+                </div>
+                <div class="donut-legend">
+                  <div class="legend-item">
+                    <span class="legend-dot dot-green"></span>
+                    <span>Hoàn thành</span>
+                    <strong id="legendDone">0</strong>
+                  </div>
+                  <div class="legend-item">
+                    <span class="legend-dot dot-blue"></span>
+                    <span>Đang thực hiện</span>
+                    <strong id="legendDoing">0</strong>
+                  </div>
+                  <div class="legend-item">
+                    <span class="legend-dot dot-amber"></span>
+                    <span>Chờ xử lý</span>
+                    <strong id="legendPending">0</strong>
+                  </div>
+                  <div class="legend-item">
+                    <span class="legend-dot dot-red"></span>
+                    <span>Quá hạn</span>
+                    <strong id="legendOverdue">0</strong>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Thời gian làm việc 7 ngày</h3>
+                <span class="muted-tag">Dữ liệu thực</span>
+              </div>
+              <div class="progress-section">
+                <div class="progress-label">
+                  <span>Tiến độ hoàn thành</span>
+                  <strong id="progressText">0% hoàn thành</strong>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-bar" id="progressBar"></div>
+                </div>
+              </div>
+              <div class="time-summary-row">
+                <div class="time-box">
+                  <span>Làm việc hôm nay</span>
+                  <strong id="workTrackedChartText">00:00:00</strong>
+                </div>
+                <div class="time-box">
+                  <span>Nghỉ hôm nay</span>
+                  <strong id="restTrackedChartText">00:00:00</strong>
+                </div>
+              </div>
+              <div class="mini-bars" id="dashboardMiniBars"></div>
+            </article>
+          </div>
+
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head">
+                <h3>Công việc cần chú ý</h3>
+                <button class="text-btn" type="button" data-goto="tasks">Xem tất cả <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+              </div>
+              <div id="dashboardUpcomingList" class="compact-list"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Thông báo gần đây</h3>
+                <button class="text-btn" type="button" data-goto="notifications">Xem tất cả <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+              </div>
+              <div id="dashboardNotifList" class="compact-list"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW: TASKS -->
+        <section class="view" id="view-tasks" data-view-panel="tasks">
+          <div class="card">
+            <div class="toolbar">
+              <div class="filters-row">
+                <select id="filterStatus" aria-label="Lọc theo trạng thái">
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="pending">Chờ xử lý</option>
+                  <option value="doing">Đang làm</option>
+                  <option value="done">Hoàn thành</option>
+                  <option value="overdue">Quá hạn</option>
+                </select>
+                <select id="filterPriority" aria-label="Lọc theo mức ưu tiên">
+                  <option value="all">Tất cả mức ưu tiên</option>
+                  <option value="high">Ưu tiên cao</option>
+                  <option value="medium">Ưu tiên trung bình</option>
+                  <option value="low">Ưu tiên thấp</option>
+                </select>
+                <select id="filterCategory" aria-label="Lọc theo danh mục">
+                  <option value="all">Tất cả danh mục</option>
+                </select>
+                <select id="filterAssignee" class="admin-only hidden" aria-label="Lọc theo người thực hiện">
+                  <option value="all">Tất cả thành viên</option>
+                </select>
+                <button class="ghost-btn" id="resetFiltersBtn" type="button" title="Xóa bộ lọc">
+                  <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Đặt lại
+                </button>
+              </div>
+
+              <div class="storage-actions">
+                <button class="ghost-btn" id="exportJsonBtn" type="button">
+                  <i class="fa-solid fa-file-export" aria-hidden="true"></i> Xuất JSON
+                </button>
+                <button class="ghost-btn admin-only hidden" id="importJsonBtn" type="button">
+                  <i class="fa-solid fa-file-import" aria-hidden="true"></i> Nhập JSON
+                </button>
+                <button class="ghost-btn danger admin-only hidden" id="clearAllBtn" type="button">
+                  <i class="fa-solid fa-trash" aria-hidden="true"></i> Xóa dữ liệu
+                </button>
+                <input type="file" id="importFileInput" accept="application/json" hidden />
+              </div>
+            </div>
+
+            <div class="task-list-meta" id="taskListMeta">0 công việc</div>
+            <div class="task-list" id="taskList"></div>
+          </div>
+        </section>
+
+        <!-- VIEW: CALENDAR -->
+        <section class="view" id="view-calendar" data-view-panel="calendar">
+          <div class="card">
+            <div class="calendar-toolbar">
+              <div class="cal-nav-group">
+                <button class="icon-btn" id="calPrev" type="button" aria-label="Kỳ trước"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+                <h3 id="calTitle">Tháng -- / ----</h3>
+                <button class="icon-btn" id="calNext" type="button" aria-label="Kỳ sau"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+                <button class="ghost-btn" id="calToday" type="button">Hôm nay</button>
+              </div>
+
+              <div class="cal-right-group">
+                <div class="priority-legend">
+                  <span><i class="legend-dot dot-red"></i> Cao</span>
+                  <span><i class="legend-dot dot-amber"></i> Trung bình</span>
+                  <span><i class="legend-dot dot-green"></i> Thấp</span>
+                </div>
+                <div class="segmented" role="group" aria-label="Chế độ xem lịch">
+                  <button type="button" class="seg-btn active" id="calViewMonth" aria-pressed="true" data-cal-mode="month">Tháng</button>
+                  <button type="button" class="seg-btn" id="calViewWeek" aria-pressed="false" data-cal-mode="week">Tuần</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="calendar-weekdays" id="calendarWeekdays">
+              <div>T2</div><div>T3</div><div>T4</div><div>T5</div><div>T6</div><div>T7</div><div>CN</div>
+            </div>
+            <div class="calendar-grid" id="calendarGrid"></div>
+          </div>
+        </section>
+
+        <!-- VIEW: POMODORO & TIME TRACKER -->
+        <section class="view" id="view-timer" data-view-panel="timer">
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head">
+                <h3>Pomodoro Timer</h3>
+                <span class="muted-tag" id="pomodoroMode">25 phút làm việc</span>
+              </div>
+
+              <div class="segmented full-seg" role="group" aria-label="Chế độ Pomodoro">
+                <button type="button" class="seg-btn active" aria-pressed="true" data-pomo-phase="work" id="pomoPhaseWork">Làm việc</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-pomo-phase="short" id="pomoPhaseShort">Nghỉ ngắn</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-pomo-phase="long" id="pomoPhaseLong">Nghỉ dài</button>
+              </div>
+
+              <div class="field inline-field">
+                <label for="pomodoroTaskSelect">Gắn với công việc (tùy chọn)</label>
+                <select id="pomodoroTaskSelect">
+                  <option value="">-- Không gắn công việc --</option>
+                </select>
+              </div>
+
+              <div class="pomodoro-wrap">
+                <div class="timer-ring-svg-wrap">
+                  <svg class="timer-svg" viewBox="0 0 220 220" aria-hidden="true">
+                    <circle class="timer-track" cx="110" cy="110" r="96"></circle>
+                    <circle class="timer-progress" id="timerProgressCircle" cx="110" cy="110" r="96"></circle>
+                  </svg>
+                  <div class="timer-center">
+                    <strong id="timerDisplay">25:00</strong>
+                    <span id="timerStateLabel">Sẵn sàng</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="timer-actions">
+                <button class="primary-btn" id="startTimer" type="button"><i class="fa-solid fa-play" aria-hidden="true"></i> Start</button>
+                <button class="ghost-btn" id="pauseTimer" type="button" disabled><i class="fa-solid fa-pause" aria-hidden="true"></i> Pause</button>
+                <button class="ghost-btn" id="resumeTimer" type="button" disabled><i class="fa-solid fa-play" aria-hidden="true"></i> Resume</button>
+                <button class="ghost-btn" id="stopTimer" type="button"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Reset</button>
+              </div>
+
+              <div class="pomo-footer">
+                <p class="session-text">Phiên đã hoàn thành: <strong id="sessionCount">0</strong></p>
+                <button class="text-btn" type="button" data-goto="settings"><i class="fa-solid fa-sliders" aria-hidden="true"></i> Tùy chỉnh phút</button>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Bộ đếm thời gian nhanh</h3>
+                <span class="muted-tag" id="trackerStatusTag">Chưa chạy</span>
+              </div>
+
+              <div class="grid-2-tight">
+                <div class="field">
+                  <label for="trackerModeSelect">Loại thời gian</label>
+                  <select id="trackerModeSelect">
+                    <option value="work">Làm việc (Work)</option>
+                    <option value="break">Nghỉ ngơi (Break)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="trackerTaskSelect">Gắn công việc (tùy chọn)</label>
+                  <select id="trackerTaskSelect">
+                    <option value="">-- Không gắn công việc --</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="tracker-clock">
+                <strong id="trackerDisplay">00:00:00</strong>
+                <span>Bấm Stop để lưu phiên vào SQLite</span>
+              </div>
+
+              <div class="timer-actions">
+                <button class="primary-btn" id="trackStart" type="button"><i class="fa-solid fa-play" aria-hidden="true"></i> Start</button>
+                <button class="ghost-btn" id="trackPause" type="button" disabled><i class="fa-solid fa-pause" aria-hidden="true"></i> Pause</button>
+                <button class="ghost-btn" id="trackResume" type="button" disabled><i class="fa-solid fa-play" aria-hidden="true"></i> Resume</button>
+                <button class="ghost-btn danger" id="trackStop" type="button" disabled><i class="fa-solid fa-stop" aria-hidden="true"></i> Stop &amp; Lưu</button>
+              </div>
+
+              <div class="report-grid">
+                <div class="time-box">
+                  <span>Làm việc hôm nay</span>
+                  <strong id="workTrackedText">00:00:00</strong>
+                </div>
+                <div class="time-box">
+                  <span>Nghỉ hôm nay</span>
+                  <strong id="restTrackedText">00:00:00</strong>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div class="card mt-gap">
+            <div class="card-head">
+              <h3>Lịch sử phiên gần đây</h3>
+              <span class="muted-tag">Tự động lưu SQLite</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Ngày</th>
+                    <th>Nguồn</th>
+                    <th>Loại</th>
+                    <th>Công việc</th>
+                    <th>Thời lượng</th>
+                    <th>Người dùng</th>
+                    <th class="no-print">Xóa</th>
+                  </tr>
+                </thead>
+                <tbody id="recentLogsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: STATISTICS -->
+        <section class="view" id="view-statistics" data-view-panel="statistics">
+          <div class="stats-grid stats-grid-4">
+            <article class="stat-card stat-blue">
+              <p>Tỉ lệ hoàn thành</p>
+              <strong id="statCompletionRate">0%</strong>
+              <small id="statCompletionDetail">0 / 0 công việc</small>
+            </article>
+            <article class="stat-card stat-green">
+              <p>Hoàn thành đúng hạn</p>
+              <strong id="statOnTimeRate">0%</strong>
+              <small id="statOnTimeDetail">0 / 0 đã hoàn thành</small>
+            </article>
+            <article class="stat-card stat-amber">
+              <p>Tổng giờ làm 7 ngày</p>
+              <strong id="statWeekWork">00:00:00</strong>
+              <small id="statWeekBreak">Nghỉ: 00:00:00</small>
+            </article>
+            <article class="stat-card stat-cyan">
+              <p>Phiên Pomodoro</p>
+              <strong id="statPomoCount">0</strong>
+              <small>Tổng phiên đã lưu</small>
+            </article>
+          </div>
+
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head">
+                <h3>Thời gian Làm việc / Nghỉ (7 ngày qua)</h3>
+                <div class="inline-legend">
+                  <span><i class="legend-dot dot-blue"></i> Làm việc</span>
+                  <span><i class="legend-dot dot-amber"></i> Nghỉ</span>
+                </div>
+              </div>
+              <canvas id="weeklyTimeCanvas" class="chart-canvas" width="600" height="260" role="img" aria-label="Biểu đồ cột thời gian làm việc và nghỉ ngơi trong 7 ngày qua"></canvas>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Phân bổ theo mức độ ưu tiên</h3>
+                <span class="muted-tag">Tất cả công việc</span>
+              </div>
+              <canvas id="priorityChartCanvas" class="chart-canvas" width="600" height="260" role="img" aria-label="Biểu đồ phân bổ công việc theo mức độ ưu tiên"></canvas>
+            </article>
+          </div>
+
+          <div class="card mt-gap">
+            <div class="card-head">
+              <h3>Xu hướng hiệu suất 7 ngày (%)</h3>
+              <span class="muted-tag">Tỉ lệ hoàn thành tích lũy</span>
+            </div>
+            <canvas id="perfTrendCanvas" class="chart-canvas" width="900" height="220" role="img" aria-label="Biểu đồ đường xu hướng hiệu suất hoàn thành trong 7 ngày qua"></canvas>
+          </div>
+        </section>
+
+        <!-- VIEW: REPORTS -->
+        <section class="view" id="view-reports" data-view-panel="reports">
+          <div class="card report-printable">
+            <div class="toolbar no-print">
+              <div class="filters-row">
+                <select id="reportRange" aria-label="Khoảng thời gian báo cáo">
+                  <option value="today">Hôm nay</option>
+                  <option value="7d" selected>7 ngày gần nhất</option>
+                  <option value="30d">30 ngày gần nhất</option>
+                  <option value="custom">Tùy chọn ngày</option>
+                </select>
+                <div class="custom-date-wrap hidden" id="reportCustomDates">
+                  <input type="date" id="reportStartDate" aria-label="Từ ngày" />
+                  <span>→</span>
+                  <input type="date" id="reportEndDate" aria-label="Đến ngày" />
+                </div>
+                <button class="ghost-btn" id="applyReportFilterBtn" type="button">
+                  <i class="fa-solid fa-filter" aria-hidden="true"></i> Lọc
+                </button>
+              </div>
+              <div class="storage-actions">
+                <button class="ghost-btn" id="exportCsvBtn" type="button">
+                  <i class="fa-solid fa-file-csv" aria-hidden="true"></i> Xuất CSV (Excel)
+                </button>
+                <button class="primary-btn" id="printReportBtn" type="button">
+                  <i class="fa-solid fa-print" aria-hidden="true"></i> In / Xuất PDF
+                </button>
+              </div>
+            </div>
+
+            <div class="print-header">
+              <h2>Báo cáo TimeFlow</h2>
+              <p id="reportPeriodText">Kỳ báo cáo: --</p>
+            </div>
+
+            <div class="stats-grid stats-grid-4 compact-stats">
+              <div class="time-box">
+                <span>Tổng công việc</span>
+                <strong id="repTotalTasks">0</strong>
+              </div>
+              <div class="time-box">
+                <span>Hoàn thành / Quá hạn</span>
+                <strong id="repDoneOverdue">0 / 0</strong>
+              </div>
+              <div class="time-box">
+                <span>Tỉ lệ hoàn thành (Đúng hạn)</span>
+                <strong id="repRates">0% (0%)</strong>
+              </div>
+              <div class="time-box">
+                <span>Thời gian làm / Nghỉ</span>
+                <strong id="repTimes">00:00:00 / 00:00:00</strong>
+              </div>
+            </div>
+
+            <div class="admin-only hidden mt-gap" id="teamReportSection">
+              <h3 class="section-subhead">Tổng hợp hiệu suất theo thành viên</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Thành viên</th>
+                      <th>Vai trò</th>
+                      <th>Tổng việc</th>
+                      <th>Hoàn thành</th>
+                      <th>Quá hạn</th>
+                      <th>Tỉ lệ</th>
+                      <th>Giờ làm việc</th>
+                    </tr>
+                  </thead>
+                  <tbody id="teamReportBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="mt-gap">
+              <h3 class="section-subhead">Chi tiết công việc trong kỳ</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Công việc</th>
+                      <th>Danh mục</th>
+                      <th>Ưu tiên</th>
+                      <th>Trạng thái</th>
+                      <th>Bắt đầu</th>
+                      <th>Hạn chót</th>
+                      <th>Người thực hiện</th>
+                    </tr>
+                  </thead>
+                  <tbody id="reportTasksBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: NOTIFICATIONS -->
+        <section class="view" id="view-notifications" data-view-panel="notifications">
+          <div class="card">
+            <div class="toolbar">
+              <div class="segmented" role="group">
+                <button type="button" class="seg-btn active" aria-pressed="true" id="notifFilterAll" data-notif-filter="all">Tất cả</button>
+                <button type="button" class="seg-btn" aria-pressed="false" id="notifFilterUnread" data-notif-filter="unread">Chưa đọc</button>
+              </div>
+              <div class="storage-actions">
+                <button class="ghost-btn" id="refreshNotifsBtn" type="button">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i> Làm mới
+                </button>
+                <button class="primary-btn" id="markAllReadBtn" type="button">
+                  <i class="fa-solid fa-check-double" aria-hidden="true"></i> Đánh dấu tất cả đã đọc
+                </button>
+              </div>
+            </div>
+            <div class="notification-list" id="notificationList"></div>
+          </div>
+        </section>
+
+        <!-- VIEW: USERS (ADMIN ONLY) -->
+        <section class="view admin-only" id="view-users" data-view-panel="users">
+          <div class="card">
+            <div class="toolbar">
+              <div>
+                <h3>Quản trị thành viên</h3>
+                <p class="muted-text">Tạo tài khoản, đổi vai trò (Admin / User) và khóa/mở khóa truy cập.</p>
+              </div>
+              <button class="primary-btn" id="openAddUserBtn" type="button">
+                <i class="fa-solid fa-user-plus" aria-hidden="true"></i> Thêm thành viên
+              </button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thành viên</th>
+                    <th>Email</th>
+                    <th>Vai trò</th>
+                    <th>Trạng thái</th>
+                    <th>Việc được giao</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="usersTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: PROFILE -->
+        <section class="view" id="view-profile" data-view-panel="profile">
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head">
+                <h3>Thông tin cá nhân</h3>
+                <span class="role-badge" id="profileRoleBadge">User</span>
+              </div>
+              <div class="profile-box">
+                <div class="avatar avatar-lg" id="profileAvatar">A</div>
+                <div>
+                  <strong id="profileDisplayName">Admin User</strong>
+                  <p id="profileDisplayEmail">admin@timeflow.vn</p>
+                </div>
+              </div>
+              <form id="profileForm" class="stack-form">
+                <div class="field">
+                  <label for="profileNameInput">Họ và tên</label>
+                  <input type="text" id="profileNameInput" required minlength="2" />
+                </div>
+                <div class="field">
+                  <label for="profileEmailInput">Email</label>
+                  <input type="email" id="profileEmailInput" required />
+                </div>
+                <button type="submit" class="primary-btn">
+                  <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu thông tin
+                </button>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Đổi mật khẩu</h3>
+                <span class="muted-tag">Bảo mật</span>
+              </div>
+              <form id="passwordForm" class="stack-form">
+                <div class="field">
+                  <label for="currentPasswordInput">Mật khẩu hiện tại</label>
+                  <input type="password" id="currentPasswordInput" required />
+                </div>
+                <div class="field">
+                  <label for="newPasswordInput">Mật khẩu mới</label>
+                  <input type="password" id="newPasswordInput" required minlength="6" />
+                </div>
+                <div class="field">
+                  <label for="confirmPasswordInput">Nhập lại mật khẩu mới</label>
+                  <input type="password" id="confirmPasswordInput" required minlength="6" />
+                </div>
+                <button type="submit" class="primary-btn">
+                  <i class="fa-solid fa-key" aria-hidden="true"></i> Cập nhật mật khẩu
+                </button>
+              </form>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW: SETTINGS -->
+        <section class="view" id="view-settings" data-view-panel="settings">
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head">
+                <h3>Thông báo &amp; nhắc việc</h3>
+                <span class="muted-tag">Lưu theo tài khoản</span>
+              </div>
+              <form id="settingsForm" class="stack-form">
+                <label class="switch-row">
+                  <span>
+                    <strong>Nhắc việc sắp đến hạn</strong>
+                    <small>Tự động tạo thông báo trước hạn chót công việc</small>
+                  </span>
+                  <input type="checkbox" role="switch" id="settingReminderEnabled" />
+                </label>
+
+                <div class="field">
+                  <label for="settingReminderMinutes">Nhắc trước bao nhiêu phút?</label>
+                  <input type="number" id="settingReminderMinutes" min="1" max="120" value="5" />
+                </div>
+
+                <label class="switch-row">
+                  <span>
+                    <strong>Notification popup (trình duyệt)</strong>
+                    <small>Hiện thông báo desktop bằng Web Notification API khi tab đang mở</small>
+                  </span>
+                  <input type="checkbox" role="switch" id="settingPopupEnabled" />
+                </label>
+
+                <div class="inline-row">
+                  <button type="button" class="ghost-btn" id="requestBrowserNotifBtn">
+                    <i class="fa-regular fa-bell" aria-hidden="true"></i> Cấp quyền thông báo trình duyệt
+                  </button>
+                  <small class="muted-text" id="browserNotifStatus"></small>
+                </div>
+
+                <hr class="divider" />
+
+                <h4 class="form-subhead">Cấu hình Pomodoro</h4>
+                <div class="grid-3">
+                  <div class="field">
+                    <label for="settingPomoWork">Làm việc (phút)</label>
+                    <input type="number" id="settingPomoWork" min="1" max="180" value="25" />
+                  </div>
+                  <div class="field">
+                    <label for="settingPomoShort">Nghỉ ngắn (phút)</label>
+                    <input type="number" id="settingPomoShort" min="1" max="60" value="5" />
+                  </div>
+                  <div class="field">
+                    <label for="settingPomoLong">Nghỉ dài (phút)</label>
+                    <input type="number" id="settingPomoLong" min="1" max="90" value="15" />
+                  </div>
+                </div>
+
+                <label class="switch-row">
+                  <span>
+                    <strong>Tự động chuyển phiên</strong>
+                    <small>Chuyển sang giờ nghỉ hoặc làm việc tiếp theo khi hết giờ</small>
+                  </span>
+                  <input type="checkbox" role="switch" id="settingPomoAutoSwitch" />
+                </label>
+
+                <label class="switch-row">
+                  <span>
+                    <strong>Âm thanh thông báo</strong>
+                    <small>Phát âm báo nhẹ (Web Audio API) khi kết thúc phiên Pomodoro</small>
+                  </span>
+                  <input type="checkbox" role="switch" id="settingPomoSound" />
+                </label>
+
+                <button type="submit" class="primary-btn">
+                  <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu cài đặt
+                </button>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Giao diện cục bộ</h3>
+                <span class="muted-tag">Lưu trên trình duyệt</span>
+              </div>
+              <div class="stack-form">
+                <label class="switch-row">
+                  <span>
+                    <strong>Chế độ tối (Dark Mode)</strong>
+                    <small>Lưu tự động trên thiết bị này</small>
+                  </span>
+                  <input type="checkbox" role="switch" id="settingDarkMode" />
+                </label>
+                <label class="switch-row">
+                  <span>
+                    <strong>Thu gọn Sidebar</strong>
+                    <small>Ưu tiên không gian nội dung rộng hơn</small>
+                  </span>
+                  <input type="checkbox" role="switch" id="settingSidebarCollapsed" />
+                </label>
+              </div>
+            </article>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE / EDIT TASK -->
+  <div class="modal-overlay hidden" id="taskModal" role="dialog" aria-modal="true" aria-labelledby="taskModalTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="taskModalTitle">Thêm công việc mới</h3>
+        <button class="icon-btn" type="button" data-close-modal="taskModal" aria-label="Đóng">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="taskForm" class="modal-body">
+        <input type="hidden" id="taskId" />
+        <div class="form-grid">
+          <div class="field span-2">
+            <label for="taskName">Tên công việc *</label>
+            <input type="text" id="taskName" placeholder="Ví dụ: Hoàn thiện báo cáo tuần" required />
+          </div>
+
+          <div class="field">
+            <label for="taskCategory">Danh mục * (chọn hoặc nhập mới)</label>
+            <input type="text" id="taskCategory" list="categoryOptions" placeholder="Ví dụ: Công việc, Họp, Học tập" required />
+            <datalist id="categoryOptions"></datalist>
+          </div>
+
+          <div class="field">
+            <label for="taskPriority">Mức ưu tiên</label>
+            <select id="taskPriority">
+              <option value="high">Ưu tiên cao</option>
+              <option value="medium" selected>Ưu tiên trung bình</option>
+              <option value="low">Ưu tiên thấp</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="taskStatus">Trạng thái</label>
+            <select id="taskStatus">
+              <option value="pending">Chờ xử lý</option>
+              <option value="doing">Đang làm</option>
+              <option value="done">Hoàn thành</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="taskAssignee">Người thực hiện</label>
+            <select id="taskAssignee"></select>
+          </div>
+
+          <div class="field">
+            <label for="taskStart">Ngày bắt đầu *</label>
+            <input type="date" id="taskStart" required />
+          </div>
+
+          <div class="field">
+            <label for="taskTimeStart">Giờ bắt đầu *</label>
+            <input type="time" id="taskTimeStart" required />
+          </div>
+
+          <div class="field">
+            <label for="taskEnd">Ngày kết thúc *</label>
+            <input type="date" id="taskEnd" required />
+          </div>
+
+          <div class="field">
+            <label for="taskTimeEnd">Giờ kết thúc *</label>
+            <input type="time" id="taskTimeEnd" required />
+          </div>
+
+          <div class="field span-2">
+            <label for="taskNote">Mô tả / ghi chú</label>
+            <textarea id="taskNote" rows="3" placeholder="Ghi chú chi tiết về công việc..."></textarea>
+          </div>
+
+          <div class="field span-2">
+            <label for="newSubtaskInput">Công việc con (Subtask / Checklist)</label>
+            <div class="subtask-add-row">
+              <input type="text" id="newSubtaskInput" aria-label="Tên công việc con" placeholder="Nhập tên công việc con rồi bấm Thêm..." />
+              <button type="button" class="ghost-btn" id="addSubtaskModalBtn">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i> Thêm
+              </button>
+            </div>
+            <ul class="modal-subtask-list" id="modalSubtaskList"></ul>
+          </div>
+        </div>
+        <p class="form-error hidden" id="taskFormError"></p>
+        <div class="modal-foot">
+          <button type="button" class="ghost-btn" data-close-modal="taskModal">Hủy</button>
+          <button type="submit" class="primary-btn" id="saveTaskBtn">
+            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu công việc
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: DAY DETAILS (CALENDAR) -->
+  <div class="modal-overlay hidden" id="dayModal" role="dialog" aria-modal="true" aria-labelledby="dayModalTitle">
+    <div class="modal modal-md">
+      <div class="modal-head">
+        <h3 id="dayModalTitle">Công việc ngày --</h3>
+        <button class="icon-btn" type="button" data-close-modal="dayModal" aria-label="Đóng">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="dayModalList" class="compact-list"></div>
+        <div class="modal-foot">
+          <button type="button" class="ghost-btn" data-close-modal="dayModal">Đóng</button>
+          <button type="button" class="primary-btn" id="dayModalAddTaskBtn">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i> Thêm việc ngày này
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: JSON IMPORT MODE -->
+  <div class="modal-overlay hidden" id="importModal" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="importModalTitle">Chọn chế độ nhập JSON</h3>
+        <button class="icon-btn" type="button" data-close-modal="importModal" aria-label="Đóng">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="importSummaryText" class="muted-text"></p>
+        <div class="import-modes">
+          <label class="mode-option">
+            <input type="radio" name="importMode" value="merge" checked />
+            <span>
+              <strong>Gộp thêm (Khuyến nghị)</strong>
+              <small>Giữ nguyên dữ liệu hiện có, chỉ thêm mới các bản ghi chưa trùng.</small>
+            </span>
+          </label>
+          <label class="mode-option danger-option">
+            <input type="radio" name="importMode" value="overwrite" />
+            <span>
+              <strong>Ghi đè toàn bộ</strong>
+              <small>Xóa sạch công việc, thời gian và thông báo cũ trước khi nhập file này.</small>
+            </span>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="ghost-btn" data-close-modal="importModal">Hủy</button>
+          <button type="button" class="primary-btn" id="confirmImportBtn">Tiến hành nhập</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE / EDIT USER (ADMIN) -->
+  <div class="modal-overlay hidden" id="userModal" role="dialog" aria-modal="true" aria-labelledby="userModalTitle">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="userModalTitle">Thêm thành viên</h3>
+        <button class="icon-btn" type="button" data-close-modal="userModal" aria-label="Đóng">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="userForm" class="modal-body stack-form">
+        <input type="hidden" id="editUserId" />
+        <div class="field">
+          <label for="editUserName">Họ và tên *</label>
+          <input type="text" id="editUserName" required minlength="2" />
+        </div>
+        <div class="field">
+          <label for="editUserEmail">Email *</label>
+          <input type="email" id="editUserEmail" required />
+        </div>
+        <div class="field">
+          <label for="editUserRole">Vai trò</label>
+          <select id="editUserRole">
+            <option value="user">User (Thành viên)</option>
+            <option value="admin">Admin (Quản trị viên)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="editUserPassword" id="editUserPasswordLabel">Mật khẩu *</label>
+          <input type="password" id="editUserPassword" placeholder="Tối thiểu 6 ký tự" minlength="6" />
+        </div>
+        <p class="form-error hidden" id="userFormError"></p>
+        <div class="modal-foot">
+          <button type="button" class="ghost-btn" data-close-modal="userModal">Hủy</button>
+          <button type="submit" class="primary-btn">Lưu thành viên</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CONFIRMATION -->
+  <div class="modal-overlay hidden" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="confirmTitle">Xác nhận thao tác</h3>
+        <button class="icon-btn" type="button" data-close-modal="confirmModal" aria-label="Đóng">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmMessage">Bạn có chắc chắn muốn thực hiện thao tác này?</p>
+        <div class="modal-foot">
+          <button type="button" class="ghost-btn" id="confirmCancelBtn">Hủy</button>
+          <button type="button" class="primary-btn danger-solid" id="confirmOkBtn">Xác nhận</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="script.js"></script>
+</body>
+</html>
