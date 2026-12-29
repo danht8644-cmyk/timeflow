@@ -13,15 +13,18 @@ router.get('/', requireAuth, (req, res) => {
     SELECT n.*, t.title AS task_title
     FROM notifications n
     LEFT JOIN tasks t ON t.id = n.task_id
-    WHERE n.user_id = ?
+    WHERE n.user_id = ? AND n.is_dismissed = 0
     ORDER BY n.created_at DESC, n.id DESC
     LIMIT 100
   `).all(req.user.id).map((n) => ({
     ...n,
-    is_read: Boolean(n.is_read)
+    is_read: Boolean(n.is_read),
+    is_dismissed: Boolean(n.is_dismissed)
   }));
 
-  const unreadCount = db.prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0').get(req.user.id).count;
+  const unreadCount = db.prepare(
+    'SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0 AND is_dismissed = 0'
+  ).get(req.user.id).count;
 
   return res.json({
     notifications,
@@ -31,13 +34,13 @@ router.get('/', requireAuth, (req, res) => {
 });
 
 router.patch('/read-all', requireAuth, (req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user.id);
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_dismissed = 0').run(req.user.id);
   return res.json({ message: 'Đã đánh dấu tất cả là đã đọc.' });
 });
 
 router.patch('/:id/read', requireAuth, (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ?').get(id, req.user.id);
+  const existing = db.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ? AND is_dismissed = 0').get(id, req.user.id);
   if (!existing) {
     return res.status(404).json({ error: 'Không tìm thấy thông báo.' });
   }
@@ -47,7 +50,16 @@ router.patch('/:id/read', requireAuth, (req, res) => {
 
 router.delete('/:id', requireAuth, (req, res) => {
   const id = Number(req.params.id);
-  db.prepare('DELETE FROM notifications WHERE id = ? AND user_id = ?').run(id, req.user.id);
+  const existing = db.prepare('SELECT id, event_key FROM notifications WHERE id = ? AND user_id = ?').get(id, req.user.id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Không tìm thấy thông báo.' });
+  }
+  // Soft-delete event-keyed notifications (overdue/due_soon) so they are NOT re-created on next reload (B5)
+  if (existing.event_key) {
+    db.prepare('UPDATE notifications SET is_dismissed = 1, is_read = 1 WHERE id = ? AND user_id = ?').run(id, req.user.id);
+  } else {
+    db.prepare('DELETE FROM notifications WHERE id = ? AND user_id = ?').run(id, req.user.id);
+  }
   return res.json({ message: 'Đã xóa thông báo.' });
 });
 

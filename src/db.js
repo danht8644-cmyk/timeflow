@@ -22,6 +22,7 @@ function initDb() {
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
       is_active INTEGER NOT NULL DEFAULT 1,
+      token_version INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
@@ -93,6 +94,7 @@ function initDb() {
       message TEXT NOT NULL,
       event_key TEXT,
       is_read INTEGER NOT NULL DEFAULT 0,
+      is_dismissed INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
@@ -107,15 +109,31 @@ function initDb() {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_event ON notifications(user_id, event_key) WHERE event_key IS NOT NULL;
   `);
 
+  // Safe migrations for existing databases
+  const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+  if (!userCols.has('token_version')) {
+    db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;');
+  }
+  const notifCols = new Set(db.prepare('PRAGMA table_info(notifications)').all().map((c) => c.name));
+  if (!notifCols.has('is_dismissed')) {
+    db.exec('ALTER TABLE notifications ADD COLUMN is_dismissed INTEGER NOT NULL DEFAULT 0;');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_notifications_dismissed ON notifications(user_id, is_dismissed, is_read);');
+
   const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
   if (userCount === 0) {
     const hash = bcrypt.hashSync(config.defaultAdmin.password, 10);
     const info = db.prepare(`
-      INSERT INTO users (name, email, password_hash, role, is_active)
-      VALUES (?, ?, ?, 'admin', 1)
+      INSERT INTO users (name, email, password_hash, role, is_active, token_version)
+      VALUES (?, ?, ?, 'admin', 1, 0)
     `).run(config.defaultAdmin.name, config.defaultAdmin.email, hash);
 
     db.prepare(`INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)`).run(info.lastInsertRowid);
+    if (config.defaultAdmin.passwordGenerated && config.defaultAdmin.passwordFile) {
+      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}). Mật khẩu khởi tạo được lưu tại: ${config.defaultAdmin.passwordFile}`);
+    } else {
+      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}) theo DEFAULT_ADMIN_PASSWORD trong .env.`);
+    }
   }
 }
 

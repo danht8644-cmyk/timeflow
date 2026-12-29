@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
-const { attachSubtasks, isValidDateStr, isValidTimeStr, parseLocalDateTime } = require('../utils/helpers');
+const { attachSubtasks, isValidDateStr, isValidTimeStr, parseWallClockMs, getLocalNowParts } = require('../utils/helpers');
 
 const router = express.Router();
 
@@ -50,25 +50,97 @@ router.get('/export', requireAuth, (req, res) => {
     time_logs: timeLogs
   };
 
+  const today = getLocalNowParts().date;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="timeflow-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.setHeader('Content-Disposition', `attachment; filename="timeflow-backup-${today}.json"`);
   return res.send(JSON.stringify(payload, null, 2));
 });
+
+function validateImportStructure(raw) {
+  if (Array.isArray(raw)) {
+    const looksLikeTasks = raw.every((item) => item && typeof item === 'object' && (item.title || item.name));
+    if (!looksLikeTasks) {
+      return { error: 'Mảng JSON không đúng cấu trúc danh sách công việc TimeFlow.' };
+    }
+    return { tasksInput: raw, logsInput: [] };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return { error: 'Dữ liệu JSON không hợp lệ.' };
+  }
+  const hasTasksArray = Array.isArray(raw.tasks);
+  const hasLogsArray = Array.isArray(raw.time_logs);
+  if (!hasTasksArray && !hasLogsArray) {
+    return { error: 'File JSON không đúng định dạng sao lưu TimeFlow (thiếu mảng "tasks" hoặc "time_logs").' };
+  }
+  if (raw.app && raw.app !== 'TimeFlow') {
+    return { error: 'File JSON không phải bản sao lưu của TimeFlow.' };
+  }
+  return {
+    tasksInput: hasTasksArray ? raw.tasks : [],
+    logsInput: hasLogsArray ? raw.time_logs : []
+  };
+}
 
 router.post('/import', requireAuth, requireAdmin, (req, res) => {
   const mode = req.body?.mode === 'overwrite' ? 'overwrite' : 'merge';
   const raw = req.body?.data;
 
-  let tasksInput = [];
-  let logsInput = [];
+  // A2: Strictly validate structure BEFORE starting any destructive transaction
+  const parsed = validateImportStructure(raw);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
+  }
+  const { tasksInput, logsInput } = parsed;
 
-  if (Array.isArray(raw)) {
-    tasksInput = raw;
-  } else if (raw && typeof raw === 'object') {
-    tasksInput = Array.isArray(raw.tasks) ? raw.tasks : [];
-    logsInput = Array.isArray(raw.time_logs) ? raw.time_logs : [];
-  } else {
-    return res.status(400).json({ error: 'Dữ liệu JSON không hợp lệ.' });
+  const todayDefault = getLocalNowParts().date;
+  const nowDatetime = getLocalNowParts().datetime;
+
+  const normalizedTasks = [];
+  let skippedTasks = 0;
+  for (const t of tasksInput) {
+    if (!t || typeof t !== 'object') {
+      skippedTasks += 1;
+      continue;
+    }
+    const title = String(t.title || t.name || '').trim();
+    const category = String(t.category || 'Chung').trim() || 'Chung';
+    const priority = ['high', 'medium', 'low'].includes(t.priority) ? t.priority : 'medium';
+    const status = ['pending', 'doing', 'done'].includes(t.status) ? t.status : 'pending';
+    const startDate = isValidDateStr(t.start_date) ? t.start_date : (isValidDateStr(t.start) ? t.start : todayDefault);
+    const endDate = isValidDateStr(t.end_date) ? t.end_date : (isValidDateStr(t.end) ? t.end : startDate);
+    const startTime = isValidTimeStr(t.start_time) ? t.start_time : (isValidTimeStr(t.timeStart) ? t.timeStart : '09:00');
+    const endTime = isValidTimeStr(t.end_time) ? t.end_time : (isValidTimeStr(t.timeEnd) ? t.timeEnd : '17:00');
+    const note = String(t.note || '').trim();
+
+    const startMs = parseWallClockMs(startDate, startTime);
+    const endMs = parseWallClockMs(endDate, endTime);
+    if (!title || startMs === null || endMs === null || endMs < startMs) {
+      skippedTasks += 1;
+      continue;
+    }
+    normalizedTasks.push({
+      rawId: t.id,
+      title,
+      category,
+      priority,
+      status,
+      startDate,
+      endDate,
+      startTime,
+      endTime,
+      note,
+      assigneeEmail: t.assignee_email,
+      assigneeId: t.assignee_id,
+      creatorEmail: t.creator_email,
+      creatorId: t.created_by,
+      completedAt: status === 'done' ? (t.completed_at || nowDatetime) : null,
+      subtasks: Array.isArray(t.subtasks) ? t.subtasks : []
+    });
+  }
+
+  // Prevent overwrite from wiping DB when input had tasks but none were valid
+  if (mode === 'overwrite' && tasksInput.length > 0 && normalizedTasks.length === 0) {
+    return res.status(400).json({ error: 'Không có công việc hợp lệ nào trong file để ghi đè. Đã hủy thao tác để bảo toàn dữ liệu.' });
   }
 
   const usersByEmail = new Map(
@@ -94,9 +166,8 @@ router.post('/import', requireAuth, requireAdmin, (req, res) => {
 
     const oldToNewTaskId = new Map();
     let importedTasks = 0;
-    let skippedTasks = 0;
 
-    const findDup = db.prepare(`
+    const findDupTask = db.prepare(`
       SELECT id FROM tasks
       WHERE title = ? AND start_date = ? AND end_date = ? AND start_time = ? AND end_time = ? AND assignee_id = ?
     `);
@@ -106,78 +177,101 @@ router.post('/import', requireAuth, requireAdmin, (req, res) => {
     `);
     const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order) VALUES (?, ?, ?, ?)');
 
-    for (const t of tasksInput) {
-      const title = String(t?.title || t?.name || '').trim();
-      const category = String(t?.category || 'Chung').trim() || 'Chung';
-      const priority = ['high', 'medium', 'low'].includes(t?.priority) ? t.priority : 'medium';
-      const status = ['pending', 'doing', 'done'].includes(t?.status) ? t.status : 'pending';
-      const startDate = isValidDateStr(t?.start_date) ? t.start_date : (isValidDateStr(t?.start) ? t.start : new Date().toISOString().slice(0, 10));
-      const endDate = isValidDateStr(t?.end_date) ? t.end_date : (isValidDateStr(t?.end) ? t.end : startDate);
-      const startTime = isValidTimeStr(t?.start_time) ? t.start_time : (isValidTimeStr(t?.timeStart) ? t.timeStart : '09:00');
-      const endTime = isValidTimeStr(t?.end_time) ? t.end_time : (isValidTimeStr(t?.timeEnd) ? t.timeEnd : '17:00');
-      const note = String(t?.note || '').trim();
-
-      const startDt = parseLocalDateTime(startDate, startTime);
-      const endDt = parseLocalDateTime(endDate, endTime);
-      if (!title || !startDt || !endDt || endDt.getTime() < startDt.getTime()) {
-        skippedTasks += 1;
-        continue;
-      }
-
-      const assigneeId = resolveUserId(t?.assignee_email, t?.assignee_id, req.user.id);
-      const createdBy = resolveUserId(t?.creator_email, t?.created_by, req.user.id);
+    for (const t of normalizedTasks) {
+      const assigneeId = resolveUserId(t.assigneeEmail, t.assigneeId, req.user.id);
+      const createdBy = resolveUserId(t.creatorEmail, t.creatorId, req.user.id);
 
       if (mode === 'merge') {
-        const dup = findDup.get(title, startDate, endDate, startTime, endTime, assigneeId);
+        const dup = findDupTask.get(t.title, t.startDate, t.endDate, t.startTime, t.endTime, assigneeId);
         if (dup) {
-          if (t?.id) oldToNewTaskId.set(Number(t.id), dup.id);
+          if (t.rawId) oldToNewTaskId.set(Number(t.rawId), dup.id);
           skippedTasks += 1;
           continue;
         }
       }
 
-      const completedAt = status === 'done' ? (t?.completed_at || new Date().toISOString().slice(0, 19).replace('T', ' ')) : null;
-      const info = insertTask.run(title, category, priority, status, startDate, endDate, startTime, endTime, note, createdBy, assigneeId, completedAt);
+      const info = insertTask.run(
+        t.title, t.category, t.priority, t.status,
+        t.startDate, t.endDate, t.startTime, t.endTime,
+        t.note, createdBy, assigneeId, t.completedAt
+      );
       const newTaskId = Number(info.lastInsertRowid);
-      if (t?.id) oldToNewTaskId.set(Number(t.id), newTaskId);
+      if (t.rawId) oldToNewTaskId.set(Number(t.rawId), newTaskId);
 
-      if (Array.isArray(t?.subtasks)) {
-        t.subtasks.forEach((s, idx) => {
-          const sTitle = String(s?.title || '').trim();
-          if (sTitle) {
-            insertSub.run(newTaskId, sTitle, s?.is_done ? 1 : 0, idx);
-          }
-        });
-      }
+      t.subtasks.forEach((s, idx) => {
+        const sTitle = String(s?.title || '').trim();
+        if (sTitle) {
+          insertSub.run(newTaskId, sTitle, s?.is_done ? 1 : 0, idx);
+        }
+      });
       importedTasks += 1;
     }
 
     let importedLogs = 0;
+    let skippedLogs = 0;
+    // A4: Deduplicate time_logs in merge mode (comparing created_at when available, plus full key)
+    const findDupLog = db.prepare(`
+      SELECT id FROM time_logs
+      WHERE user_id = ?
+        AND COALESCE(task_id, -1) = COALESCE(?, -1)
+        AND type = ?
+        AND source = ?
+        AND duration_seconds = ?
+        AND log_date = ?
+        AND note = ?
+        AND created_at = ?
+    `);
+    const findDupLogNoTs = db.prepare(`
+      SELECT id FROM time_logs
+      WHERE user_id = ?
+        AND COALESCE(task_id, -1) = COALESCE(?, -1)
+        AND type = ?
+        AND source = ?
+        AND duration_seconds = ?
+        AND log_date = ?
+        AND note = ?
+    `);
     const insertLog = db.prepare(`
-      INSERT INTO time_logs (user_id, task_id, type, source, duration_seconds, log_date, note)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO time_logs (user_id, task_id, type, source, duration_seconds, log_date, note, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const l of logsInput) {
       const duration = Math.round(Number(l?.duration_seconds) || 0);
-      if (duration < 1 || duration > 86400) continue;
-      const logDate = isValidDateStr(l?.log_date) ? l.log_date : new Date().toISOString().slice(0, 10);
+      if (duration < 1 || duration > 86400) {
+        skippedLogs += 1;
+        continue;
+      }
+      const logDate = isValidDateStr(l?.log_date) ? l.log_date : todayDefault;
       const type = l?.type === 'break' ? 'break' : 'work';
       const source = l?.source === 'pomodoro' ? 'pomodoro' : 'tracker';
       const userId = resolveUserId(l?.user_email, l?.user_id, req.user.id);
       const mappedTaskId = l?.task_id && oldToNewTaskId.has(Number(l.task_id)) ? oldToNewTaskId.get(Number(l.task_id)) : null;
-      insertLog.run(userId, mappedTaskId, type, source, duration, logDate, String(l?.note || '').trim());
+      const note = String(l?.note || '').trim();
+      const createdAt = typeof l?.created_at === 'string' && l.created_at.trim() ? l.created_at.trim() : null;
+
+      if (mode === 'merge') {
+        const dup = createdAt
+          ? findDupLog.get(userId, mappedTaskId, type, source, duration, logDate, note, createdAt)
+          : findDupLogNoTs.get(userId, mappedTaskId, type, source, duration, logDate, note);
+        if (dup) {
+          skippedLogs += 1;
+          continue;
+        }
+      }
+
+      insertLog.run(userId, mappedTaskId, type, source, duration, logDate, note, createdAt || nowDatetime);
       importedLogs += 1;
     }
 
-    return { importedTasks, skippedTasks, importedLogs };
+    return { importedTasks, skippedTasks, importedLogs, skippedLogs };
   });
 
   const result = tx();
   return res.json({
     message: mode === 'overwrite'
       ? `Đã ghi đè dữ liệu: nhập ${result.importedTasks} công việc và ${result.importedLogs} phiên thời gian.`
-      : `Đã gộp dữ liệu: thêm ${result.importedTasks} công việc (bỏ qua ${result.skippedTasks} trùng/lỗi) và ${result.importedLogs} phiên thời gian.`,
+      : `Đã gộp dữ liệu: thêm ${result.importedTasks} công việc (bỏ qua ${result.skippedTasks} trùng/lỗi) và ${result.importedLogs} phiên thời gian (bỏ qua ${result.skippedLogs} trùng/lỗi).`,
     ...result
   });
 });

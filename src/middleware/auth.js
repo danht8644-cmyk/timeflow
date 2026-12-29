@@ -5,7 +5,7 @@ const { sanitizeUser } = require('../utils/helpers');
 
 function setAuthCookie(res, user) {
   const token = jwt.sign(
-    { sub: user.id, role: user.role },
+    { sub: user.id, role: user.role, tv: Number(user.token_version || 0) },
     config.jwtSecret,
     { expiresIn: config.jwtExpiresIn }
   );
@@ -41,6 +41,10 @@ function requireAuth(req, res, next) {
     if (!user.is_active) {
       clearAuthCookie(res);
       return res.status(403).json({ error: 'Tài khoản của bạn đã bị khóa.' });
+    }
+    if (Number(payload.tv ?? 0) !== Number(user.token_version ?? 0)) {
+      clearAuthCookie(res);
+      return res.status(401).json({ error: 'Phiên đăng nhập đã bị thu hồi do đổi mật khẩu hoặc cập nhật bảo mật.' });
     }
     req.user = sanitizeUser(user);
     return next();

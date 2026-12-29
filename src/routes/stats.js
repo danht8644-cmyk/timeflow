@@ -15,7 +15,7 @@ router.get('/dashboard', requireAuth, (req, res) => {
   const isAdmin = req.user.role === 'admin';
   const nowParts = getLocalNowParts();
   const today = isValidDateStr(req.query.today) ? String(req.query.today) : nowParts.date;
-  const dates7 = getLastNDates(7, new Date(`${today}T12:00:00`));
+  const dates7 = getLastNDates(7, new Date(`${today}T12:00:00Z`));
 
   const tasks = isAdmin
     ? db.prepare('SELECT * FROM tasks').all()
@@ -128,11 +128,11 @@ router.get('/reports', requireAuth, (req, res) => {
     startDate = today;
     endDate = today;
   } else if (range === '7d') {
-    const dates = getLastNDates(7, new Date(`${today}T12:00:00`));
+    const dates = getLastNDates(7, new Date(`${today}T12:00:00Z`));
     startDate = dates[0];
     endDate = dates[dates.length - 1];
   } else if (range === '30d') {
-    const dates = getLastNDates(30, new Date(`${today}T12:00:00`));
+    const dates = getLastNDates(30, new Date(`${today}T12:00:00Z`));
     startDate = dates[0];
     endDate = dates[dates.length - 1];
   } else if (range === 'custom') {

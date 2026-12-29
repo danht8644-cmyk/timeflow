@@ -102,7 +102,9 @@ router.put('/:id', requireAuth, requireAdmin, (req, res) => {
     const hash = bcrypt.hashSync(newPassword, 10);
     db.prepare(`
       UPDATE users
-      SET name = ?, email = ?, role = ?, password_hash = ?, updated_at = datetime('now', 'localtime')
+      SET name = ?, email = ?, role = ?, password_hash = ?,
+          token_version = token_version + 1,
+          updated_at = datetime('now', 'localtime')
       WHERE id = ?
     `).run(name, email, role, hash, userId);
   } else {
@@ -127,7 +129,13 @@ router.patch('/:id/status', requireAuth, requireAdmin, (req, res) => {
     return res.status(404).json({ error: 'Không tìm thấy thành viên.' });
   }
   const isActive = req.body?.is_active ? 1 : 0;
-  db.prepare(`UPDATE users SET is_active = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(isActive, userId);
+  db.prepare(`
+    UPDATE users
+    SET is_active = ?,
+        token_version = CASE WHEN ? = 0 THEN token_version + 1 ELSE token_version END,
+        updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(isActive, isActive, userId);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   return res.json({ user: sanitizeUser(updated) });
 });

@@ -61,5 +61,5 @@ app.use((err, req, res, next) => {
 app.listen(config.port, () => {
   console.log(`TimeFlow server đang chạy tại http://localhost:${config.port}`);
   console.log(`SQLite database: ${config.dbPath}`);
-  console.log(`Tài khoản Admin mặc định: ${config.defaultAdmin.email} / ${config.defaultAdmin.password}`);
+  console.log(`Múi giờ ứng dụng: ${config.appTimeZone}`);
 });

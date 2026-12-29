@@ -1,61 +1,119 @@
 const db = require('../db');
+const config = require('../config');
 
 function pad(n) {
   return String(n).padStart(2, '0');
 }
 
+function getTzParts(dateObj = new Date(), timeZone = config.appTimeZone) {
+  const safeDate = dateObj instanceof Date && !Number.isNaN(dateObj.getTime()) ? dateObj : new Date();
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+  const map = {};
+  for (const part of fmt.formatToParts(safeDate)) {
+    if (part.type !== 'literal') map[part.type] = part.value;
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  const date = `${map.year}-${map.month}-${map.day}`;
+  const time = `${hour}:${map.minute}`;
+  const datetime = `${date} ${time}:${map.second}`;
+  return {
+    year: Number(map.year),
+    month: Number(map.month),
+    day: Number(map.day),
+    hour: Number(hour),
+    minute: Number(map.minute),
+    second: Number(map.second),
+    date,
+    time,
+    datetime
+  };
+}
+
 function getLocalNowParts(dateObj = new Date()) {
-  const date = `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}`;
-  const time = `${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
-  const datetime = `${date} ${time}:${pad(dateObj.getSeconds())}`;
-  return { date, time, datetime };
+  return getTzParts(dateObj, config.appTimeZone);
+}
+
+// Parse wall-clock date/time as UTC epoch ms so comparisons are completely immune to host OS timezone (UTC vs UTC+7).
+function parseWallClockMs(dateStr, timeStr = '00:00') {
+  if (!isValidDateStr(dateStr)) return null;
+  const safeTime = isValidTimeStr(timeStr) ? timeStr : '00:00';
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const [hh, mm] = safeTime.split(':').map(Number);
+  return Date.UTC(y, m - 1, d, hh, mm, 0, 0);
 }
 
 function parseLocalDateTime(dateStr, timeStr = '00:00') {
-  if (!dateStr || typeof dateStr !== 'string') return null;
-  const dateParts = dateStr.split('-').map(Number);
-  const timeParts = (timeStr || '00:00').split(':').map(Number);
-  if (dateParts.length !== 3 || dateParts.some(Number.isNaN)) return null;
-  const [y, m, d] = dateParts;
-  const hh = Number.isNaN(timeParts[0]) ? 0 : timeParts[0];
-  const mm = Number.isNaN(timeParts[1]) ? 0 : timeParts[1];
-  return new Date(y, m - 1, d, hh, mm, 0, 0);
+  const ms = parseWallClockMs(dateStr, timeStr);
+  if (ms === null) return null;
+  return new Date(ms);
+}
+
+function getNowWallClockMs(referenceDate = new Date()) {
+  const p = getLocalNowParts(referenceDate);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second, 0);
 }
 
 function isValidDateStr(value) {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
 }
 
 function isValidTimeStr(value) {
-  return typeof value === 'string' && /^\d{2}:\d{2}$/.test(value);
+  if (typeof value !== 'string' || !/^\d{2}:\d{2}$/.test(value)) return false;
+  const [hh, mm] = value.split(':').map(Number);
+  return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
 }
 
 function isTaskOverdue(task, nowDate = new Date()) {
   if (!task || task.status === 'done') return false;
-  const endDt = parseLocalDateTime(task.end_date, task.end_time || '23:59');
-  if (!endDt) return false;
-  return endDt.getTime() < nowDate.getTime();
+  const endMs = parseWallClockMs(task.end_date, task.end_time || '23:59');
+  if (endMs === null) return false;
+  const nowMs = nowDate instanceof Date ? getNowWallClockMs(nowDate) : getNowWallClockMs(new Date());
+  return endMs < nowMs;
 }
 
 function isTaskOnTime(task) {
   if (!task || task.status !== 'done') return false;
-  const endDt = parseLocalDateTime(task.end_date, task.end_time || '23:59');
-  if (!endDt) return false;
+  const endMs = parseWallClockMs(task.end_date, task.end_time || '23:59');
+  if (endMs === null) return false;
   if (!task.completed_at) return true;
-  const normalized = task.completed_at.replace('T', ' ').slice(0, 16);
+  const normalized = String(task.completed_at).replace('T', ' ').slice(0, 16);
   const [d, t] = normalized.split(' ');
-  const completedDt = parseLocalDateTime(d, t || '00:00');
-  if (!completedDt) return true;
-  return completedDt.getTime() <= endDt.getTime();
+  const completedMs = parseWallClockMs(d, t || '00:00');
+  if (completedMs === null) return true;
+  return completedMs <= endMs;
 }
 
 function getLastNDates(n, referenceDate = new Date()) {
+  const base = referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+    ? referenceDate
+    : new Date();
   const result = [];
   for (let i = n - 1; i >= 0; i -= 1) {
-    const d = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate() - i);
-    result.push(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+    const d = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() - i));
+    result.push(`${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`);
   }
   return result;
+}
+
+function normalizeSearchText(str) {
+  return String(str ?? '').toLocaleLowerCase('vi-VN').trim();
 }
 
 function sanitizeUser(user) {
@@ -87,8 +145,9 @@ function getUserSettings(userId) {
 }
 
 function ensureDueNotificationsForUser(userId, clientNowIso = null) {
-  const now = clientNowIso ? new Date(clientNowIso) : new Date();
-  if (Number.isNaN(now.getTime())) return [];
+  const parsed = clientNowIso ? new Date(clientNowIso) : new Date();
+  const nowDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  const nowMs = getNowWallClockMs(nowDate);
 
   const settings = getUserSettings(userId);
   const tasks = db.prepare(`
@@ -99,17 +158,17 @@ function ensureDueNotificationsForUser(userId, clientNowIso = null) {
   `).all(userId, userId);
 
   const insertNotif = db.prepare(`
-    INSERT OR IGNORE INTO notifications (user_id, task_id, type, title, message, event_key)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO notifications (user_id, task_id, type, title, message, event_key, is_read, is_dismissed)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 0)
   `);
 
   const created = [];
   const leadMs = Math.max(1, Number(settings.reminder_minutes) || 5) * 60 * 1000;
 
   for (const task of tasks) {
-    const endDt = parseLocalDateTime(task.end_date, task.end_time || '23:59');
-    if (!endDt) continue;
-    const diffMs = endDt.getTime() - now.getTime();
+    const endMs = parseWallClockMs(task.end_date, task.end_time || '23:59');
+    if (endMs === null) continue;
+    const diffMs = endMs - nowMs;
 
     if (diffMs < 0) {
       const eventKey = `overdue:${task.id}:${task.end_date}:${task.end_time}`;
@@ -178,6 +237,7 @@ function isValidEmail(email) {
 
 module.exports = {
   getLocalNowParts,
+  parseWallClockMs,
   parseLocalDateTime,
   isValidDateStr,
   isValidTimeStr,
@@ -185,6 +245,7 @@ module.exports = {
   isTaskOverdue,
   isTaskOnTime,
   getLastNDates,
+  normalizeSearchText,
   sanitizeUser,
   getUserSettings,
   ensureDueNotificationsForUser,

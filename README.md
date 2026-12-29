@@ -8,12 +8,16 @@
 - **Database:** SQLite (`better-sqlite3`, lưu tại `data/timeflow.db`).
 - **Xác thực:** JWT lưu trong `httpOnly` cookie + `bcryptjs`.
 
-## Tài khoản Admin mặc định (seed lần đầu)
-Khi database trống, hệ thống chỉ tạo sẵn 1 tài khoản Admin duy nhất (không tạo sẵn dữ liệu công việc mẫu):
-- **Email:** `admin@timeflow.vn`
-- **Mật khẩu:** `Admin@123456`
-
-*(Có thể thay đổi qua biến môi trường trong file `.env` dựa trên `.env.example`.)*
+## Cấu hình bảo mật lần đầu (`.env`)
+Sao chép `.env.example` thành `.env`, sau đó:
+1. Sinh khóa bí mật ngẫu nhiên cho `JWT_SECRET`:
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+   ```
+   *(Nếu để trống ở môi trường dev, hệ thống tự sinh khóa riêng tại `data/.jwt_secret`; ở `NODE_ENV=production` sẽ từ chối khóa mẫu hoặc khóa `< 32` ký tự.)*
+2. Đặt `DEFAULT_ADMIN_PASSWORD` mạnh trước lần chạy đầu tiên (khi DB chưa có người dùng).
+   *(Nếu để trống, hệ thống tự sinh mật khẩu ngẫu nhiên và lưu tại `data/.admin_init_password`.)*
+3. Khi đưa lên máy chủ chạy giờ UTC, đặt `APP_TZ=Asia/Ho_Chi_Minh` (mặc định đã là `Asia/Ho_Chi_Minh`) và `NODE_ENV=production` sau HTTPS.
 
 ## Cài đặt & Chạy
 ```bash

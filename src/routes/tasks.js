@@ -4,9 +4,10 @@ const { requireAuth } = require('../middleware/auth');
 const {
   isValidDateStr,
   isValidTimeStr,
-  parseLocalDateTime,
+  parseWallClockMs,
   isTaskOverdue,
   getLocalNowParts,
+  normalizeSearchText,
   attachSubtasks
 } = require('../utils/helpers');
 
@@ -28,6 +29,12 @@ function canAccessTask(user, task) {
   return task.created_by === user.id || task.assignee_id === user.id;
 }
 
+function canDeleteTask(user, task) {
+  if (!task) return false;
+  if (user.role === 'admin') return true;
+  return task.created_by === user.id;
+}
+
 function validateTaskPayload(body, existing = null) {
   const title = String(body.title ?? existing?.title ?? '').trim();
   const category = String(body.category ?? existing?.category ?? '').trim();
@@ -43,12 +50,12 @@ function validateTaskPayload(body, existing = null) {
   if (!category) return { error: 'Danh mục không được để trống.' };
   if (!['high', 'medium', 'low'].includes(priority)) return { error: 'Mức ưu tiên không hợp lệ.' };
   if (!['pending', 'doing', 'done'].includes(status)) return { error: 'Trạng thái không hợp lệ.' };
-  if (!isValidDateStr(startDate) || !isValidDateStr(endDate)) return { error: 'Định dạng ngày không hợp lệ (YYYY-MM-DD).' };
-  if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) return { error: 'Định dạng giờ không hợp lệ (HH:mm).' };
+  if (!isValidDateStr(startDate) || !isValidDateStr(endDate)) return { error: 'Ngày không hợp lệ (định dạng YYYY-MM-DD và phải là ngày tồn tại).' };
+  if (!isValidTimeStr(startTime) || !isValidTimeStr(endTime)) return { error: 'Giờ không hợp lệ (00:00 đến 23:59).' };
 
-  const startDt = parseLocalDateTime(startDate, startTime);
-  const endDt = parseLocalDateTime(endDate, endTime);
-  if (!startDt || !endDt || endDt.getTime() < startDt.getTime()) {
+  const startMs = parseWallClockMs(startDate, startTime);
+  const endMs = parseWallClockMs(endDate, endTime);
+  if (startMs === null || endMs === null || endMs < startMs) {
     return { error: 'Thời gian kết thúc không được nhỏ hơn thời gian bắt đầu.' };
   }
 
@@ -101,12 +108,6 @@ router.get('/', requireAuth, (req, res) => {
     params.push(category);
   }
 
-  if (search && String(search).trim()) {
-    const q = `%${String(search).trim()}%`;
-    conditions.push('(t.title LIKE ? OR t.category LIKE ? OR t.note LIKE ? OR u1.name LIKE ?)');
-    params.push(q, q, q, q);
-  }
-
   if (date && isValidDateStr(String(date))) {
     conditions.push('t.start_date <= ? AND t.end_date >= ?');
     params.push(String(date), String(date));
@@ -135,6 +136,17 @@ router.get('/', requireAuth, (req, res) => {
     ...t,
     is_overdue: isTaskOverdue(t, safeNow)
   }));
+
+  // B6: Case-insensitive Unicode search for Vietnamese text (SQLite LIKE only folds ASCII)
+  const searchQuery = normalizeSearchText(search);
+  if (searchQuery) {
+    tasks = tasks.filter((t) =>
+      normalizeSearchText(t.title).includes(searchQuery) ||
+      normalizeSearchText(t.category).includes(searchQuery) ||
+      normalizeSearchText(t.note).includes(searchQuery) ||
+      normalizeSearchText(t.assignee_name).includes(searchQuery)
+    );
+  }
 
   if (status === 'overdue') {
     tasks = tasks.filter((t) => t.is_overdue);
@@ -311,7 +323,10 @@ router.delete('/:id', requireAuth, (req, res) => {
   const taskId = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
   if (!existing || !canAccessTask(req.user, existing)) {
-    return res.status(404).json({ error: 'Không tìm thấy công việc hoặc bạn không có quyền xóa.' });
+    return res.status(404).json({ error: 'Không tìm thấy công việc.' });
+  }
+  if (!canDeleteTask(req.user, existing)) {
+    return res.status(403).json({ error: 'Chỉ người tạo công việc hoặc Admin mới có quyền xóa công việc này.' });
   }
   db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
   return res.json({ message: 'Đã xóa công việc.' });
