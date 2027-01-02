@@ -5,6 +5,14 @@ const { getLocalNowParts, isValidDateStr } = require('../utils/helpers');
 
 const router = express.Router();
 
+const SELECT_LOG_BY_ID = `
+  SELECT l.*, u.name AS user_name, t.title AS task_title
+  FROM time_logs l
+  JOIN users u ON u.id = l.user_id
+  LEFT JOIN tasks t ON t.id = l.task_id
+  WHERE l.id = ?
+`;
+
 router.get('/', requireAuth, (req, res) => {
   const { start_date, end_date, source } = req.query;
   const conditions = [];
@@ -42,15 +50,18 @@ router.get('/', requireAuth, (req, res) => {
 });
 
 router.post('/', requireAuth, (req, res) => {
+  const nowParts = getLocalNowParts();
   const type = req.body?.type === 'break' ? 'break' : 'work';
   const source = req.body?.source === 'pomodoro' ? 'pomodoro' : 'tracker';
   const durationSeconds = Math.round(Number(req.body?.duration_seconds) || 0);
-  const logDate = isValidDateStr(req.body?.log_date) ? req.body.log_date : getLocalNowParts().date;
+  const logDate = isValidDateStr(req.body?.log_date) ? req.body.log_date : nowParts.date;
   const note = String(req.body?.note || '').trim();
+  const rawSessionKey = req.body?.session_key ? String(req.body.session_key).trim().slice(0, 128) : '';
+  const sessionKey = rawSessionKey || null;
   const createNotification = Boolean(req.body?.notify);
 
   if (durationSeconds < 1 || durationSeconds > 86400) {
-    return res.status(400).json({ error: 'Thời lượng phiên làm việc không hợp lệ.' });
+    return res.status(400).json({ error: 'Thời lượng phiên làm việc không hợp lệ (1 giây đến 24 giờ).' });
   }
 
   let taskId = null;
@@ -67,10 +78,25 @@ router.post('/', requireAuth, (req, res) => {
     taskTitle = task.title;
   }
 
+  // Item 3: Deduplicate concurrent saves from multiple tabs using (user_id, session_key)
+  if (sessionKey) {
+    const existing = db.prepare('SELECT id FROM time_logs WHERE user_id = ? AND session_key = ?').get(req.user.id, sessionKey);
+    if (existing) {
+      return res.json({ log: db.prepare(SELECT_LOG_BY_ID).get(existing.id), duplicate: true });
+    }
+  }
+
   const info = db.prepare(`
-    INSERT INTO time_logs (user_id, task_id, type, source, duration_seconds, log_date, note)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(req.user.id, taskId, type, source, durationSeconds, logDate, note);
+    INSERT OR IGNORE INTO time_logs (user_id, task_id, type, source, duration_seconds, log_date, note, session_key, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(req.user.id, taskId, type, source, durationSeconds, logDate, note, sessionKey, nowParts.datetime);
+
+  if (info.changes === 0 && sessionKey) {
+    const existing = db.prepare('SELECT id FROM time_logs WHERE user_id = ? AND session_key = ?').get(req.user.id, sessionKey);
+    if (existing) {
+      return res.json({ log: db.prepare(SELECT_LOG_BY_ID).get(existing.id), duplicate: true });
+    }
+  }
 
   if (source === 'pomodoro' && createNotification) {
     const mins = Math.max(1, Math.round(durationSeconds / 60));
@@ -79,20 +105,13 @@ router.post('/', requireAuth, (req, res) => {
       ? `Bạn đã hoàn thành ${mins} phút tập trung${taskTitle ? ` cho “${taskTitle}”` : ''}.`
       : `Đã hết ${mins} phút nghỉ ngơi. Sẵn sàng cho phiên làm việc tiếp theo!`;
     db.prepare(`
-      INSERT INTO notifications (user_id, task_id, type, title, message)
-      VALUES (?, ?, 'pomodoro', ?, ?)
-    `).run(req.user.id, taskId, title, msg);
+      INSERT INTO notifications (user_id, task_id, type, title, message, created_at)
+      VALUES (?, ?, 'pomodoro', ?, ?, ?)
+    `).run(req.user.id, taskId, title, msg, nowParts.datetime);
   }
 
-  const created = db.prepare(`
-    SELECT l.*, u.name AS user_name, t.title AS task_title
-    FROM time_logs l
-    JOIN users u ON u.id = l.user_id
-    LEFT JOIN tasks t ON t.id = l.task_id
-    WHERE l.id = ?
-  `).get(info.lastInsertRowid);
-
-  return res.status(201).json({ log: created });
+  const created = db.prepare(SELECT_LOG_BY_ID).get(info.lastInsertRowid);
+  return res.status(201).json({ log: created, duplicate: false });
 });
 
 router.delete('/:id', requireAuth, (req, res) => {

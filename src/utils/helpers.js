@@ -130,7 +130,8 @@ function sanitizeUser(user) {
 }
 
 function getUserSettings(userId) {
-  db.prepare('INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)').run(userId);
+  const nowDatetime = getLocalNowParts().datetime;
+  db.prepare('INSERT OR IGNORE INTO user_settings (user_id, updated_at) VALUES (?, ?)').run(userId, nowDatetime);
   const row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
   return {
     reminder_enabled: Boolean(row.reminder_enabled),
@@ -148,6 +149,7 @@ function ensureDueNotificationsForUser(userId, clientNowIso = null) {
   const parsed = clientNowIso ? new Date(clientNowIso) : new Date();
   const nowDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   const nowMs = getNowWallClockMs(nowDate);
+  const nowDatetime = getLocalNowParts(nowDate).datetime;
 
   const settings = getUserSettings(userId);
   const tasks = db.prepare(`
@@ -158,8 +160,8 @@ function ensureDueNotificationsForUser(userId, clientNowIso = null) {
   `).all(userId, userId);
 
   const insertNotif = db.prepare(`
-    INSERT OR IGNORE INTO notifications (user_id, task_id, type, title, message, event_key, is_read, is_dismissed)
-    VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+    INSERT OR IGNORE INTO notifications (user_id, task_id, type, title, message, event_key, is_read, is_dismissed, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
   `);
 
   const created = [];
@@ -178,7 +180,8 @@ function ensureDueNotificationsForUser(userId, clientNowIso = null) {
         'overdue',
         'Công việc quá hạn',
         `“${task.title}” đã quá hạn lúc ${task.end_time} ngày ${task.end_date}.`,
-        eventKey
+        eventKey,
+        nowDatetime
       );
       if (info.changes > 0) {
         created.push({ id: info.lastInsertRowid, type: 'overdue', title: 'Công việc quá hạn', task_id: task.id });
@@ -192,7 +195,8 @@ function ensureDueNotificationsForUser(userId, clientNowIso = null) {
         'due_soon',
         'Công việc sắp đến hạn',
         `“${task.title}” sẽ đến hạn trong khoảng ${minsLeft} phút (${task.end_time} ngày ${task.end_date}).`,
-        eventKey
+        eventKey,
+        nowDatetime
       );
       if (info.changes > 0) {
         created.push({ id: info.lastInsertRowid, type: 'due_soon', title: 'Công việc sắp đến hạn', task_id: task.id });

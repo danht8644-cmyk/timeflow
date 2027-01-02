@@ -17,7 +17,7 @@ Sao chép `.env.example` thành `.env`, sau đó:
    *(Nếu để trống ở môi trường dev, hệ thống tự sinh khóa riêng tại `data/.jwt_secret`; ở `NODE_ENV=production` sẽ từ chối khóa mẫu hoặc khóa `< 32` ký tự.)*
 2. Đặt `DEFAULT_ADMIN_PASSWORD` mạnh trước lần chạy đầu tiên (khi DB chưa có người dùng).
    *(Nếu để trống, hệ thống tự sinh mật khẩu ngẫu nhiên và lưu tại `data/.admin_init_password`.)*
-3. Khi đưa lên máy chủ chạy giờ UTC, đặt `APP_TZ=Asia/Ho_Chi_Minh` (mặc định đã là `Asia/Ho_Chi_Minh`) và `NODE_ENV=production` sau HTTPS.
+3. Khi đưa lên máy chủ chạy giờ UTC, đặt `APP_TZ=Asia/Ho_Chi_Minh` (mặc định đã là `Asia/Ho_Chi_Minh`) và `NODE_ENV=production` sau HTTPS. Chỉ đặt `TRUST_PROXY=true` (hoặc `1`) khi thật sự chạy sau reverse proxy (Nginx/Cloudflare).
 
 ## Cài đặt & Chạy
 ```bash

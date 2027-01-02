@@ -1,8 +1,8 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
-const { isValidEmail, sanitizeUser } = require('../utils/helpers');
+const { requireAuth, requireAdmin, setAuthCookie } = require('../middleware/auth');
+const { isValidEmail, sanitizeUser, getLocalNowParts } = require('../utils/helpers');
 
 const router = express.Router();
 
@@ -57,13 +57,14 @@ router.post('/', requireAuth, requireAdmin, (req, res) => {
     return res.status(409).json({ error: 'Email này đã tồn tại.' });
   }
 
+  const nowDatetime = getLocalNowParts().datetime;
   const hash = bcrypt.hashSync(password, 10);
   const info = db.prepare(`
-    INSERT INTO users (name, email, password_hash, role, is_active)
-    VALUES (?, ?, ?, ?, 1)
-  `).run(name, email, hash, role);
+    INSERT INTO users (name, email, password_hash, role, is_active, token_version, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 1, 0, ?, ?)
+  `).run(name, email, hash, role, nowDatetime, nowDatetime);
 
-  db.prepare('INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)').run(info.lastInsertRowid);
+  db.prepare('INSERT OR IGNORE INTO user_settings (user_id, updated_at) VALUES (?, ?)').run(info.lastInsertRowid, nowDatetime);
   const created = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
   return res.status(201).json({ user: sanitizeUser(created) });
 });
@@ -95,6 +96,7 @@ router.put('/:id', requireAuth, requireAdmin, (req, res) => {
     return res.status(409).json({ error: 'Email này đã được sử dụng.' });
   }
 
+  const nowDatetime = getLocalNowParts().datetime;
   if (newPassword) {
     if (newPassword.length < 6) {
       return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
@@ -104,18 +106,22 @@ router.put('/:id', requireAuth, requireAdmin, (req, res) => {
       UPDATE users
       SET name = ?, email = ?, role = ?, password_hash = ?,
           token_version = token_version + 1,
-          updated_at = datetime('now', 'localtime')
+          updated_at = ?
       WHERE id = ?
-    `).run(name, email, role, hash, userId);
+    `).run(name, email, role, hash, nowDatetime, userId);
   } else {
     db.prepare(`
       UPDATE users
-      SET name = ?, email = ?, role = ?, updated_at = datetime('now', 'localtime')
+      SET name = ?, email = ?, role = ?, updated_at = ?
       WHERE id = ?
-    `).run(name, email, role, userId);
+    `).run(name, email, role, nowDatetime, userId);
   }
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  // Item 12: Re-issue cookie when Admin changes their own password so they stay signed in on this device
+  if (newPassword && userId === req.user.id) {
+    setAuthCookie(res, updated);
+  }
   return res.json({ user: sanitizeUser(updated) });
 });
 
@@ -129,13 +135,14 @@ router.patch('/:id/status', requireAuth, requireAdmin, (req, res) => {
     return res.status(404).json({ error: 'Không tìm thấy thành viên.' });
   }
   const isActive = req.body?.is_active ? 1 : 0;
+  const nowDatetime = getLocalNowParts().datetime;
   db.prepare(`
     UPDATE users
     SET is_active = ?,
         token_version = CASE WHEN ? = 0 THEN token_version + 1 ELSE token_version END,
-        updated_at = datetime('now', 'localtime')
+        updated_at = ?
     WHERE id = ?
-  `).run(isActive, isActive, userId);
+  `).run(isActive, isActive, nowDatetime, userId);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   return res.json({ user: sanitizeUser(updated) });
 });
@@ -150,7 +157,8 @@ router.patch('/:id/role', requireAuth, requireAdmin, (req, res) => {
   if (!target) {
     return res.status(404).json({ error: 'Không tìm thấy thành viên.' });
   }
-  db.prepare(`UPDATE users SET role = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(role, userId);
+  const nowDatetime = getLocalNowParts().datetime;
+  db.prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(role, nowDatetime, userId);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   return res.json({ user: sanitizeUser(updated) });
 });

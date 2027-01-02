@@ -54,27 +54,6 @@ function resolveJwtSecret() {
   return generated;
 }
 
-function resolveDefaultAdminPassword() {
-  const envPwd = (process.env.DEFAULT_ADMIN_PASSWORD || '').trim();
-  if (envPwd && envPwd !== 'Admin@123456') {
-    return { password: envPwd, generated: false, passwordFile: null };
-  }
-  if (envPwd === 'Admin@123456') {
-    console.warn('[TimeFlow Warning] DEFAULT_ADMIN_PASSWORD đang dùng mật khẩu mẫu dễ đoán. Khuyến nghị đổi sang mật khẩu mạnh trước khi triển khai thực tế.');
-    return { password: envPwd, generated: false, passwordFile: null };
-  }
-  const pwdFile = path.join(dataDir, '.admin_init_password');
-  if (fs.existsSync(pwdFile)) {
-    const existing = fs.readFileSync(pwdFile, 'utf8').trim();
-    if (existing.length >= 12) {
-      return { password: existing, generated: true, passwordFile: pwdFile };
-    }
-  }
-  const generated = crypto.randomBytes(12).toString('base64url');
-  fs.writeFileSync(pwdFile, `${generated}\n`, { mode: 0o600 });
-  return { password: generated, generated: true, passwordFile: pwdFile };
-}
-
 function resolveTimeZone() {
   const candidate = (process.env.APP_TZ || process.env.TZ || 'Asia/Ho_Chi_Minh').trim();
   try {
@@ -85,13 +64,22 @@ function resolveTimeZone() {
   }
 }
 
-const adminPasswordInfo = resolveDefaultAdminPassword();
+function resolveTrustProxy() {
+  const raw = (process.env.TRUST_PROXY || '').trim().toLowerCase();
+  if (!raw || raw === 'false' || raw === '0' || raw === 'no') return false;
+  if (raw === 'true' || raw === 'yes') return 1;
+  const num = Number(raw);
+  if (!Number.isNaN(num) && Number.isInteger(num) && num >= 0) return num;
+  return raw;
+}
 
 module.exports = {
   port: Number(process.env.PORT) || 3000,
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd,
+  dataDir,
   appTimeZone: resolveTimeZone(),
+  trustProxy: resolveTrustProxy(),
   jwtSecret: resolveJwtSecret(),
   jwtExpiresIn: '7d',
   cookieName: 'timeflow_token',
@@ -101,8 +89,6 @@ module.exports = {
   defaultAdmin: {
     name: process.env.DEFAULT_ADMIN_NAME || 'Admin User',
     email: (process.env.DEFAULT_ADMIN_EMAIL || 'admin@timeflow.vn').toLowerCase(),
-    password: adminPasswordInfo.password,
-    passwordGenerated: adminPasswordInfo.generated,
-    passwordFile: adminPasswordInfo.passwordFile
+    envPassword: (process.env.DEFAULT_ADMIN_PASSWORD || '').trim()
   }
 };

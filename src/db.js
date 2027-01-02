@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
@@ -12,6 +13,25 @@ if (!fs.existsSync(dbDir)) {
 const db = new Database(config.dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+
+function formatNowInAppTz() {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: config.appTimeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  });
+  const map = {};
+  for (const part of fmt.formatToParts(new Date())) {
+    if (part.type !== 'literal') map[part.type] = part.value;
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  return `${map.year}-${map.month}-${map.day} ${hour}:${map.minute}:${map.second}`;
+}
 
 function initDb() {
   db.exec(`
@@ -80,6 +100,7 @@ function initDb() {
       duration_seconds INTEGER NOT NULL CHECK (duration_seconds > 0),
       log_date TEXT NOT NULL,
       note TEXT NOT NULL DEFAULT '',
+      session_key TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
@@ -118,21 +139,50 @@ function initDb() {
   if (!notifCols.has('is_dismissed')) {
     db.exec('ALTER TABLE notifications ADD COLUMN is_dismissed INTEGER NOT NULL DEFAULT 0;');
   }
+  const timeLogCols = new Set(db.prepare('PRAGMA table_info(time_logs)').all().map((c) => c.name));
+  if (!timeLogCols.has('session_key')) {
+    db.exec('ALTER TABLE time_logs ADD COLUMN session_key TEXT;');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_notifications_dismissed ON notifications(user_id, is_dismissed, is_read);');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_time_logs_user_session ON time_logs(user_id, session_key) WHERE session_key IS NOT NULL;');
 
+  const nowStr = formatNowInAppTz();
   const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  if (userCount === 0) {
-    const hash = bcrypt.hashSync(config.defaultAdmin.password, 10);
-    const info = db.prepare(`
-      INSERT INTO users (name, email, password_hash, role, is_active, token_version)
-      VALUES (?, ?, ?, 'admin', 1, 0)
-    `).run(config.defaultAdmin.name, config.defaultAdmin.email, hash);
 
-    db.prepare(`INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)`).run(info.lastInsertRowid);
-    if (config.defaultAdmin.passwordGenerated && config.defaultAdmin.passwordFile) {
-      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}). Mật khẩu khởi tạo được lưu tại: ${config.defaultAdmin.passwordFile}`);
+  if (userCount === 0) {
+    // Only generate/write initial admin password when the database has NO users yet (item 1)
+    let adminPassword = config.defaultAdmin.envPassword;
+    let passwordFile = null;
+
+    if (!adminPassword) {
+      adminPassword = crypto.randomBytes(12).toString('base64url');
+      passwordFile = path.join(path.dirname(config.dbPath), '.admin_init_password');
+      fs.writeFileSync(passwordFile, `${adminPassword}\n`, { mode: 0o600 });
+    } else if (adminPassword === 'Admin@123456') {
+      console.warn('[TimeFlow Security Warning] DEFAULT_ADMIN_PASSWORD đang dùng mật khẩu mẫu dễ đoán. Hãy đổi ngay trong Hồ sơ sau khi đăng nhập!');
+    }
+
+    const hash = bcrypt.hashSync(adminPassword, 10);
+    const info = db.prepare(`
+      INSERT INTO users (name, email, password_hash, role, is_active, token_version, created_at, updated_at)
+      VALUES (?, ?, ?, 'admin', 1, 0, ?, ?)
+    `).run(config.defaultAdmin.name, config.defaultAdmin.email, hash, nowStr, nowStr);
+
+    db.prepare('INSERT OR IGNORE INTO user_settings (user_id, updated_at) VALUES (?, ?)').run(info.lastInsertRowid, nowStr);
+    if (passwordFile) {
+      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}). Mật khẩu khởi tạo được lưu tại: ${passwordFile}`);
     } else {
       console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}) theo DEFAULT_ADMIN_PASSWORD trong .env.`);
+    }
+  } else {
+    // Warn loudly if any existing Admin account still uses the old weak default password (item 1)
+    const admins = db.prepare("SELECT id, email, password_hash FROM users WHERE role = 'admin'").all();
+    for (const admin of admins) {
+      if (bcrypt.compareSync('Admin@123456', admin.password_hash)) {
+        console.warn(
+          `[TimeFlow Security Warning] Tài khoản Admin "${admin.email}" vẫn đang dùng mật khẩu mặc định cũ dễ đoán! Vui lòng đăng nhập vào Hồ sơ và đổi mật khẩu mạnh ngay.`
+        );
+      }
     }
   }
 }

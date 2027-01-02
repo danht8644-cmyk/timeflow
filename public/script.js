@@ -2,16 +2,16 @@
   'use strict';
 
   const VIEW_META = {
-    dashboard: { title: 'Dashboard', subtitle: 'Tổng quan công việc, tiến độ và thời gian làm việc' },
-    tasks: { title: 'Công việc', subtitle: 'Quản lý danh sách nhiệm vụ, công việc con và bộ lọc' },
-    calendar: { title: 'Lịch công việc', subtitle: 'Xem theo Tháng / Tuần và bấm ngày để thêm nhanh' },
-    timer: { title: 'Pomodoro & Đếm giờ', subtitle: 'Theo dõi thời gian tập trung và gắn vào từng công việc' },
-    statistics: { title: 'Thống kê', subtitle: 'Biểu đồ hiệu suất và thời gian làm việc 7 ngày gần nhất' },
-    reports: { title: 'Báo cáo', subtitle: 'Lọc theo khoảng ngày, xuất CSV tiếng Việt và in PDF' },
-    notifications: { title: 'Thông báo', subtitle: 'Nhắc việc sắp đến hạn, quá hạn, giao việc và Pomodoro' },
-    users: { title: 'Quản trị thành viên', subtitle: 'Tạo tài khoản, phân quyền Admin / User và khóa truy cập' },
-    profile: { title: 'Hồ sơ cá nhân', subtitle: 'Cập nhật thông tin tài khoản và đổi mật khẩu' },
-    settings: { title: 'Cài đặt', subtitle: 'Tùy chỉnh nhắc việc, Pomodoro và giao diện hiển thị' }
+    dashboard: { title: 'Tổng quan', subtitle: 'Việc hôm nay, tiến độ và thời gian đã ghi' },
+    tasks: { title: 'Công việc', subtitle: 'Danh sách công việc, lọc và công việc con' },
+    calendar: { title: 'Lịch', subtitle: 'Xem theo tháng hoặc tuần, bấm ngày để thêm việc' },
+    timer: { title: 'Pomodoro', subtitle: 'Đếm giờ tập trung và ghi thời gian làm việc' },
+    statistics: { title: 'Thống kê', subtitle: 'Tổng hợp 7 ngày gần nhất' },
+    reports: { title: 'Báo cáo', subtitle: 'Lọc theo ngày, xuất CSV hoặc in PDF' },
+    notifications: { title: 'Thông báo', subtitle: 'Nhắc hạn, giao việc và hoàn thành Pomodoro' },
+    users: { title: 'Thành viên', subtitle: 'Tài khoản, vai trò và trạng thái truy cập' },
+    profile: { title: 'Hồ sơ', subtitle: 'Thông tin tài khoản và mật khẩu' },
+    settings: { title: 'Cài đặt', subtitle: 'Nhắc việc, Pomodoro và giao diện' }
   };
 
   const STATUS_LABELS = {
@@ -51,6 +51,7 @@
     notifFilter: 'all',
     lastReportData: null,
     modalSubtasks: [],
+    editingTaskReadOnly: false,
     pendingImportData: null,
     pendingDayDate: null,
     confirmCallback: null,
@@ -64,6 +65,7 @@
       remainingSeconds: 25 * 60,
       totalSeconds: 25 * 60,
       endTimeMs: null,
+      sessionKey: null,
       workSessionsDoneInCycle: 0,
       intervalId: null
     },
@@ -72,6 +74,7 @@
       elapsedSeconds: 0,
       accumulatedSeconds: 0,
       startedAtMs: null,
+      sessionKey: null,
       type: 'work',
       intervalId: null
     }
@@ -164,6 +167,13 @@
     return data;
   }
 
+  function generateSessionKey(prefix) {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return `${prefix}_${window.crypto.randomUUID()}`;
+    }
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   function getTimerStorageKey() {
     return state.user ? `timeflow_timers_${state.user.id}` : null;
   }
@@ -179,6 +189,7 @@
           remainingSeconds: state.pomo.remainingSeconds,
           totalSeconds: state.pomo.totalSeconds,
           endTimeMs: state.pomo.endTimeMs,
+          sessionKey: state.pomo.sessionKey,
           workSessionsDoneInCycle: state.pomo.workSessionsDoneInCycle,
           taskId: $('pomodoroTaskSelect')?.value || ''
         },
@@ -187,6 +198,7 @@
           elapsedSeconds: state.tracker.elapsedSeconds,
           accumulatedSeconds: state.tracker.accumulatedSeconds,
           startedAtMs: state.tracker.startedAtMs,
+          sessionKey: state.tracker.sessionKey,
           type: state.tracker.type,
           taskId: $('trackerTaskSelect')?.value || ''
         }
@@ -197,6 +209,77 @@
     }
   }
 
+  function applyTimerSnapshot(saved) {
+    if (!saved || typeof saved !== 'object') return false;
+
+    if (saved.pomo) {
+      const p = saved.pomo;
+      if (state.pomo.intervalId) {
+        clearInterval(state.pomo.intervalId);
+        state.pomo.intervalId = null;
+      }
+      state.pomo.phase = ['work', 'short', 'long'].includes(p.phase) ? p.phase : 'work';
+      state.pomo.totalSeconds = Number(p.totalSeconds) || getPhaseDurationSeconds(state.pomo.phase);
+      state.pomo.sessionKey = p.sessionKey || null;
+      state.pomo.workSessionsDoneInCycle = Number(p.workSessionsDoneInCycle) || 0;
+      if ($('pomodoroTaskSelect') && p.taskId !== undefined) {
+        $('pomodoroTaskSelect').value = String(p.taskId || '');
+      }
+
+      if (p.status === 'running' && p.endTimeMs) {
+        state.pomo.endTimeMs = Number(p.endTimeMs);
+        state.pomo.remainingSeconds = Math.max(0, Math.ceil((state.pomo.endTimeMs - Date.now()) / 1000));
+        state.pomo.status = 'running';
+        if (state.pomo.remainingSeconds > 0) {
+          startPomodoroInterval();
+        }
+      } else if (p.status === 'paused') {
+        state.pomo.status = 'paused';
+        state.pomo.endTimeMs = null;
+        state.pomo.remainingSeconds = Math.max(0, Number(p.remainingSeconds) || state.pomo.totalSeconds);
+      } else {
+        state.pomo.status = 'idle';
+        state.pomo.endTimeMs = null;
+        state.pomo.remainingSeconds = getPhaseDurationSeconds(state.pomo.phase);
+      }
+      updatePomodoroUI();
+    }
+
+    if (saved.tracker) {
+      const t = saved.tracker;
+      if (state.tracker.intervalId) {
+        clearInterval(state.tracker.intervalId);
+        state.tracker.intervalId = null;
+      }
+      state.tracker.type = t.type === 'break' ? 'break' : 'work';
+      state.tracker.sessionKey = t.sessionKey || null;
+      if ($('trackerModeSelect')) $('trackerModeSelect').value = state.tracker.type;
+      if ($('trackerTaskSelect') && t.taskId !== undefined) {
+        $('trackerTaskSelect').value = String(t.taskId || '');
+      }
+
+      if (t.status === 'running' && t.startedAtMs) {
+        state.tracker.startedAtMs = Number(t.startedAtMs);
+        state.tracker.accumulatedSeconds = Math.max(0, Number(t.accumulatedSeconds) || 0);
+        state.tracker.elapsedSeconds = state.tracker.accumulatedSeconds + Math.max(0, Math.floor((Date.now() - state.tracker.startedAtMs) / 1000));
+        state.tracker.status = 'running';
+        startTrackerInterval();
+      } else if (t.status === 'paused') {
+        state.tracker.status = 'paused';
+        state.tracker.startedAtMs = null;
+        state.tracker.accumulatedSeconds = Math.max(0, Number(t.accumulatedSeconds) || Number(t.elapsedSeconds) || 0);
+        state.tracker.elapsedSeconds = state.tracker.accumulatedSeconds;
+      } else {
+        state.tracker.status = 'idle';
+        state.tracker.startedAtMs = null;
+        state.tracker.accumulatedSeconds = 0;
+        state.tracker.elapsedSeconds = 0;
+      }
+      updateTrackerUI();
+    }
+    return true;
+  }
+
   function restoreTimerState() {
     const key = getTimerStorageKey();
     if (!key) return false;
@@ -204,58 +287,9 @@
       const raw = localStorage.getItem(key);
       if (!raw) return false;
       const saved = JSON.parse(raw);
-
-      if (saved.pomo) {
-        const p = saved.pomo;
-        state.pomo.phase = ['work', 'short', 'long'].includes(p.phase) ? p.phase : 'work';
-        state.pomo.totalSeconds = Number(p.totalSeconds) || getPhaseDurationSeconds(state.pomo.phase);
-        state.pomo.workSessionsDoneInCycle = Number(p.workSessionsDoneInCycle) || 0;
-        if (p.taskId && $('pomodoroTaskSelect')) $('pomodoroTaskSelect').value = String(p.taskId);
-
-        if (p.status === 'running' && p.endTimeMs) {
-          state.pomo.endTimeMs = Number(p.endTimeMs);
-          state.pomo.remainingSeconds = Math.max(0, Math.ceil((state.pomo.endTimeMs - Date.now()) / 1000));
-          state.pomo.status = 'running';
-          startPomodoroInterval();
-          if (state.pomo.remainingSeconds <= 0) {
-            finishPomodoroPhase();
-          }
-        } else if (p.status === 'paused') {
-          state.pomo.status = 'paused';
-          state.pomo.endTimeMs = null;
-          state.pomo.remainingSeconds = Math.max(0, Number(p.remainingSeconds) || state.pomo.totalSeconds);
-        } else {
-          state.pomo.status = 'idle';
-          state.pomo.endTimeMs = null;
-          state.pomo.remainingSeconds = getPhaseDurationSeconds(state.pomo.phase);
-        }
-        updatePomodoroUI();
-      }
-
-      if (saved.tracker) {
-        const t = saved.tracker;
-        state.tracker.type = t.type === 'break' ? 'break' : 'work';
-        if ($('trackerModeSelect')) $('trackerModeSelect').value = state.tracker.type;
-        if (t.taskId && $('trackerTaskSelect')) $('trackerTaskSelect').value = String(t.taskId);
-
-        if (t.status === 'running' && t.startedAtMs) {
-          state.tracker.startedAtMs = Number(t.startedAtMs);
-          state.tracker.accumulatedSeconds = Math.max(0, Number(t.accumulatedSeconds) || 0);
-          state.tracker.elapsedSeconds = state.tracker.accumulatedSeconds + Math.max(0, Math.floor((Date.now() - state.tracker.startedAtMs) / 1000));
-          state.tracker.status = 'running';
-          startTrackerInterval();
-        } else if (t.status === 'paused') {
-          state.tracker.status = 'paused';
-          state.tracker.startedAtMs = null;
-          state.tracker.accumulatedSeconds = Math.max(0, Number(t.accumulatedSeconds) || Number(t.elapsedSeconds) || 0);
-          state.tracker.elapsedSeconds = state.tracker.accumulatedSeconds;
-        } else {
-          state.tracker.status = 'idle';
-          state.tracker.startedAtMs = null;
-          state.tracker.accumulatedSeconds = 0;
-          state.tracker.elapsedSeconds = 0;
-        }
-        updateTrackerUI();
+      applyTimerSnapshot(saved);
+      if (state.pomo.status === 'running' && state.pomo.remainingSeconds <= 0) {
+        finishPomodoroPhase();
       }
       return true;
     } catch {
@@ -268,6 +302,7 @@
     state.pomo.phase = 'work';
     state.pomo.status = 'idle';
     state.pomo.endTimeMs = null;
+    state.pomo.sessionKey = null;
     state.pomo.workSessionsDoneInCycle = 0;
     state.pomo.totalSeconds = getPhaseDurationSeconds('work');
     state.pomo.remainingSeconds = state.pomo.totalSeconds;
@@ -276,6 +311,7 @@
     state.tracker.elapsedSeconds = 0;
     state.tracker.accumulatedSeconds = 0;
     state.tracker.startedAtMs = null;
+    state.tracker.sessionKey = null;
     state.tracker.type = 'work';
 
     state.tasks = [];
@@ -330,8 +366,8 @@
     const toggleBtn = $('themeToggle');
     if (toggleBtn) {
       toggleBtn.innerHTML = isDark
-        ? '<i class="fa-solid fa-sun" aria-hidden="true"></i><span>Light Mode</span>'
-        : '<i class="fa-solid fa-moon" aria-hidden="true"></i><span>Dark Mode</span>';
+        ? '<i class="fa-solid fa-sun" aria-hidden="true"></i><span>Chế độ sáng</span>'
+        : '<i class="fa-solid fa-moon" aria-hidden="true"></i><span>Chế độ tối</span>';
     }
     const settingToggle = $('settingDarkMode');
     if (settingToggle) settingToggle.checked = isDark;
@@ -404,7 +440,7 @@
     $('userAvatar').textContent = initial;
     $('userName').textContent = state.user.name;
     $('userEmail').textContent = state.user.email;
-    $('sidebarRoleLabel').textContent = isAdmin ? 'Admin • Team Mode' : 'Member Workspace';
+    $('sidebarRoleLabel').textContent = isAdmin ? 'Quản trị nhóm' : 'Cá nhân';
 
     $('profileAvatar').textContent = initial;
     $('profileDisplayName').textContent = state.user.name;
@@ -416,7 +452,7 @@
     document.querySelectorAll('.admin-only').forEach((el) => {
       el.classList.toggle('hidden', !isAdmin);
     });
-    $('dashboardScopeLabel').textContent = isAdmin ? 'Tổng quan toàn nhóm (Admin)' : 'Tổng quan cá nhân';
+    $('dashboardScopeLabel').textContent = isAdmin ? 'Hôm nay của nhóm' : 'Hôm nay của bạn';
   }
 
   async function initSession() {
@@ -623,16 +659,32 @@
     const s = data.summary;
 
     $('totalTasks').textContent = s.total_tasks;
-    $('totalTasksSub').textContent = data.scope === 'team' ? 'Toàn bộ nhóm' : 'Toàn bộ cá nhân';
+    $('totalTasksSub').textContent = data.scope === 'team' ? 'Cả nhóm' : 'Của bạn';
     $('doneTasks').textContent = s.done_tasks;
-    $('doneTasksSub').textContent = `${s.done_today} hoàn thành hôm nay`;
+    $('doneTasksSub').textContent = `${s.done_today} hôm nay`;
     $('progressTasks').textContent = s.doing_tasks;
-    $('pendingTasksSub').textContent = `${s.pending_tasks} đang chờ xử lý`;
+    $('pendingTasksSub').textContent = `${s.pending_tasks} đang chờ`;
     $('overdueTasks').textContent = s.overdue_tasks;
+    $('metricOverdueCell').classList.toggle('has-overdue', s.overdue_tasks > 0);
     $('todayWorkTime').textContent = formatDuration(s.today_work_seconds);
     $('todayBreakSub').textContent = `Nghỉ: ${formatDuration(s.today_break_seconds)}`;
     $('chartValue').textContent = `${s.completion_rate}%`;
     $('onTimeRateSub').textContent = `Đúng hạn: ${s.on_time_rate}%`;
+
+    const briefEl = $('todayBriefText');
+    if (briefEl) {
+      const todayStr = getTodayStr();
+      const dueToday = state.allTasksForSelect.filter(
+        (t) => t.status !== 'done' && !t.is_overdue && t.start_date <= todayStr && t.end_date >= todayStr
+      ).length;
+      if (dueToday === 0 && s.overdue_tasks === 0) {
+        briefEl.textContent = 'Không có việc nào đến hạn hôm nay hoặc quá hạn.';
+      } else {
+        const parts = [`${dueToday} việc cần làm hôm nay`];
+        if (s.overdue_tasks > 0) parts.push(`<strong class="text-danger">${s.overdue_tasks} việc quá hạn</strong>`);
+        briefEl.innerHTML = parts.join(' · ');
+      }
+    }
 
     $('chartValueCenter').textContent = `${s.completion_rate}%`;
     $('dashOnTimeTag').textContent = `Đúng hạn: ${s.on_time_rate}%`;
@@ -663,7 +715,7 @@
       donut.style.background = `conic-gradient(
         var(--success) 0deg ${d1}deg,
         var(--primary) ${d1}deg ${d2}deg,
-        var(--warning) ${d2}deg ${d3}deg,
+        var(--border-strong) ${d2}deg ${d3}deg,
         var(--danger) ${d3}deg 360deg
       )`;
     } else {
@@ -685,13 +737,7 @@
       `;
     }).join('');
 
-    // Sparklines
-    drawSparkline('sparkTotal', series.map((d) => d.total), '#2563eb');
-    drawSparkline('sparkDone', series.map((d) => d.done), '#16a34a');
-    drawSparkline('sparkDoing', series.map((d) => d.doing), '#0891b2');
-    drawSparkline('sparkOverdue', series.map((d) => d.overdue), '#dc2626');
-    drawSparkline('sparkWork', series.map((d) => d.work_seconds), '#d97706');
-    drawSparkline('sparkPerf', series.map((d) => d.performance), '#64748b');
+    // Sparklines removed per minimal hierarchy redesign
 
     // Stats view KPIs
     $('statCompletionRate').textContent = `${s.completion_rate}%`;
@@ -707,6 +753,23 @@
 
   function renderDashboardUpcoming() {
     const container = $('dashboardUpcomingList');
+    if (state.dashboardData) {
+      const todayStr = getTodayStr();
+      const s = state.dashboardData.summary;
+      const dueToday = state.allTasksForSelect.filter(
+        (t) => t.status !== 'done' && !t.is_overdue && t.start_date <= todayStr && t.end_date >= todayStr
+      ).length;
+      const briefEl = $('todayBriefText');
+      if (briefEl) {
+        if (dueToday === 0 && s.overdue_tasks === 0) {
+          briefEl.textContent = 'Không có việc nào đến hạn hôm nay hoặc quá hạn.';
+        } else {
+          const parts = [`${dueToday} việc cần làm hôm nay`];
+          if (s.overdue_tasks > 0) parts.push(`<strong class="text-danger">${s.overdue_tasks} việc quá hạn</strong>`);
+          briefEl.innerHTML = parts.join(' · ');
+        }
+      }
+    }
     const items = state.allTasksForSelect
       .filter((t) => t.status !== 'done')
       .slice(0, 5);
@@ -781,8 +844,8 @@
   function renderStatisticsCharts() {
     if (!state.dashboardData) return;
     const isDark = document.body.classList.contains('dark');
-    const textColor = isDark ? '#94a3b8' : '#64748b';
-    const gridColor = isDark ? '#22324d' : '#e2e8f0';
+    const textColor = isDark ? '#98aba6' : '#50615e';
+    const gridColor = isDark ? '#2a3b38' : '#dce3e1';
     const series = state.dashboardData.daily_series || [];
 
     // 1. Weekly Work / Break grouped bar chart
@@ -820,10 +883,10 @@
         const workH = ((d.work_seconds / 60) / maxMin) * plotH;
         const breakH = ((d.break_seconds / 60) / maxMin) * plotH;
 
-        ctx.fillStyle = isDark ? '#3b82f6' : '#2563eb';
+        ctx.fillStyle = isDark ? '#2dd4bf' : '#0f766e';
         ctx.fillRect(cx - barW - 2, padT + plotH - workH, barW, workH);
 
-        ctx.fillStyle = isDark ? '#f59e0b' : '#d97706';
+        ctx.fillStyle = isDark ? '#c88d32' : '#9a6316';
         ctx.fillRect(cx + 2, padT + plotH - breakH, barW, breakH);
 
         ctx.fillStyle = textColor;
@@ -839,9 +902,9 @@
       ctx.clearRect(0, 0, w, h);
       const pb = state.dashboardData.priority_breakdown || { high: 0, medium: 0, low: 0 };
       const rows = [
-        { label: 'Ưu tiên cao', value: pb.high, color: isDark ? '#ef4444' : '#dc2626' },
-        { label: 'Trung bình', value: pb.medium, color: isDark ? '#f59e0b' : '#d97706' },
-        { label: 'Ưu tiên thấp', value: pb.low, color: isDark ? '#22c55e' : '#16a34a' }
+        { label: 'Ưu tiên cao', value: pb.high, color: isDark ? '#c43227' : '#b42318' },
+        { label: 'Trung bình', value: pb.medium, color: isDark ? '#c88d32' : '#9a6316' },
+        { label: 'Ưu tiên thấp', value: pb.low, color: isDark ? '#50615e' : '#7b8c88' }
       ];
       const maxVal = Math.max(1, ...rows.map((r) => r.value));
       const padL = 108;
@@ -864,7 +927,7 @@
         ctx.fillStyle = r.color;
         ctx.fillRect(padL, y - 12, barW, 24);
 
-        ctx.fillStyle = isDark ? '#e2e8f0' : '#0f172a';
+        ctx.fillStyle = isDark ? '#e6eeec' : '#14211f';
         ctx.textAlign = 'left';
         ctx.font = '600 13px Inter, sans-serif';
         ctx.fillText(String(r.value), padL + barMaxW + 10, y + 5);
@@ -910,19 +973,19 @@
         pts.forEach((p) => ctx.lineTo(p.x, p.y));
         ctx.lineTo(pts[pts.length - 1].x, padT + plotH);
         ctx.closePath();
-        ctx.fillStyle = isDark ? 'rgba(59, 130, 246, 0.16)' : 'rgba(37, 99, 235, 0.12)';
+        ctx.fillStyle = isDark ? 'rgba(45, 212, 191, 0.14)' : 'rgba(15, 118, 110, 0.10)';
         ctx.fill();
 
         ctx.beginPath();
         pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-        ctx.strokeStyle = isDark ? '#3b82f6' : '#2563eb';
+        ctx.strokeStyle = isDark ? '#2dd4bf' : '#0f766e';
         ctx.lineWidth = 2.5;
         ctx.stroke();
 
         pts.forEach((p) => {
           ctx.beginPath();
           ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-          ctx.fillStyle = isDark ? '#3b82f6' : '#2563eb';
+          ctx.fillStyle = isDark ? '#2dd4bf' : '#0f766e';
           ctx.fill();
           ctx.fillStyle = textColor;
           ctx.textAlign = 'center';
@@ -964,7 +1027,7 @@
           <i class="fa-solid fa-inbox" aria-hidden="true"></i>
           <strong>Không có công việc nào</strong>
           <span>Hãy thử thay đổi bộ lọc hoặc tạo công việc mới.</span>
-          <button class="primary-btn" type="button" id="emptyAddTaskBtn"><i class="fa-solid fa-plus" aria-hidden="true"></i> Thêm công việc</button>
+          <button class="primary-btn" type="button" id="emptyAddTaskBtn">Thêm công việc</button>
         </div>
       `;
       const btn = $('emptyAddTaskBtn');
@@ -998,7 +1061,7 @@
             <div class="task-title-wrap">
               <div class="task-title">${escapeHtml(t.title)}</div>
               <div class="badges-row">
-                <span class="pill pill-cat"><i class="fa-solid fa-tag" aria-hidden="true"></i> ${escapeHtml(t.category)}</span>
+                <span class="pill pill-cat">${escapeHtml(t.category)}</span>
                 <span class="pill pill-${t.priority}">Ưu tiên ${PRIORITY_LABELS[t.priority]}</span>
                 ${t.is_overdue ? '<span class="pill pill-overdue"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Quá hạn</span>' : ''}
               </div>
@@ -1040,8 +1103,17 @@
       await loadAssignees();
     }
 
+    const setReadOnlyFields = (readOnly) => {
+      state.editingTaskReadOnly = readOnly;
+      $('taskAssigneeReadOnlyNote').classList.toggle('hidden', !readOnly);
+      ['taskName', 'taskCategory', 'taskPriority', 'taskStart', 'taskEnd', 'taskTimeStart', 'taskTimeEnd', 'taskNote', 'newSubtaskInput', 'addSubtaskModalBtn'].forEach((id) => {
+        $(id).disabled = readOnly;
+      });
+    };
+
     if (task) {
-      $('taskModalTitle').textContent = 'Chỉnh sửa công việc';
+      const canEditDetails = state.user?.role === 'admin' || task.created_by === state.user?.id;
+      $('taskModalTitle').textContent = canEditDetails ? 'Chỉnh sửa công việc' : 'Cập nhật trạng thái công việc';
       $('taskId').value = task.id;
       $('taskName').value = task.title;
       $('taskCategory').value = task.category;
@@ -1054,10 +1126,13 @@
       $('taskNote').value = task.note || '';
       populateTaskAssigneeSelect(task.assignee_id, task.assignee_name);
       state.modalSubtasks = (task.subtasks || []).map((s) => ({ title: s.title, is_done: Boolean(s.is_done) }));
+      setReadOnlyFields(!canEditDetails);
     } else {
-      // B2: Compute valid end date/time (+1 hour, rolling over to next day after 23:00)
+      setReadOnlyFields(false);
+      // Item 10: If adding for today from Calendar, start from current time (+1h, rolling over at 23:xx);
+      // for other dates keep 09:00 -> 10:00
       let startDt;
-      if (presetDate) {
+      if (presetDate && presetDate !== getTodayStr()) {
         const [y, m, d] = presetDate.split('-').map(Number);
         startDt = new Date(y, m - 1, d, 9, 0, 0, 0);
       } else {
@@ -1090,9 +1165,10 @@
       <li class="modal-subtask-item">
         <input type="checkbox" ${s.is_done ? 'checked' : ''} data-modal-sub-check="${idx}" aria-label="Đánh dấu hoàn thành ${escapeHtml(s.title)}" />
         <span>${escapeHtml(s.title)}</span>
+        ${state.editingTaskReadOnly ? '' : `
         <button type="button" class="icon-btn" data-modal-sub-del="${idx}" title="Xóa mục con" aria-label="Xóa công việc con ${escapeHtml(s.title)}">
           <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-        </button>
+        </button>`}
       </li>
     `).join('');
   }
@@ -1122,19 +1198,24 @@
       return;
     }
 
-    const payload = {
-      title: $('taskName').value.trim(),
-      category: $('taskCategory').value.trim(),
-      priority: $('taskPriority').value,
-      status: $('taskStatus').value,
-      start_date: startDate,
-      end_date: endDate,
-      start_time: startTime,
-      end_time: endTime,
-      note: $('taskNote').value.trim(),
-      subtasks: state.modalSubtasks
-    };
-    if (state.user?.role === 'admin' && $('taskAssignee').value) {
+    const payload = state.editingTaskReadOnly
+      ? {
+          status: $('taskStatus').value,
+          subtasks: state.modalSubtasks
+        }
+      : {
+          title: $('taskName').value.trim(),
+          category: $('taskCategory').value.trim(),
+          priority: $('taskPriority').value,
+          status: $('taskStatus').value,
+          start_date: startDate,
+          end_date: endDate,
+          start_time: startTime,
+          end_time: endTime,
+          note: $('taskNote').value.trim(),
+          subtasks: state.modalSubtasks
+        };
+    if (!state.editingTaskReadOnly && state.user?.role === 'admin' && $('taskAssignee').value) {
       payload.assignee_id = Number($('taskAssignee').value);
     }
 
@@ -1288,7 +1369,7 @@
     $('resumeTimer').disabled = st !== 'paused';
   }
 
-  function resetPomodoroToPhase(phase, keepStopped = true) {
+  function resetPomodoroToPhase(phase, keepStopped = true, customSessionKey = null) {
     if (keepStopped && state.pomo.intervalId) {
       clearInterval(state.pomo.intervalId);
       state.pomo.intervalId = null;
@@ -1297,6 +1378,7 @@
     state.pomo.totalSeconds = getPhaseDurationSeconds(phase);
     state.pomo.remainingSeconds = state.pomo.totalSeconds;
     state.pomo.endTimeMs = null;
+    state.pomo.sessionKey = customSessionKey;
     state.pomo.status = 'idle';
     updatePomodoroUI();
     persistTimerState();
@@ -1342,21 +1424,16 @@
       clearInterval(state.pomo.intervalId);
       state.pomo.intervalId = null;
     }
-    state.pomo.endTimeMs = null;
-
     const finishedPhase = state.pomo.phase;
     const duration = state.pomo.totalSeconds;
+    const sessionKey = state.pomo.sessionKey || generateSessionKey('pomo');
     const logType = finishedPhase === 'work' ? 'work' : 'break';
     const taskId = $('pomodoroTaskSelect').value ? Number($('pomodoroTaskSelect').value) : null;
+    state.pomo.endTimeMs = null;
 
-    playChime();
-    const doneTitle = finishedPhase === 'work' ? 'Hoàn thành phiên Pomodoro!' : 'Kết thúc giờ nghỉ!';
-    const doneMsg = finishedPhase === 'work' ? 'Hãy nghỉ ngơi một chút.' : 'Sẵn sàng quay lại tập trung nhé!';
-    showToast(doneTitle, 'success');
-    showBrowserNotification(doneTitle, doneMsg);
-
+    let isDuplicate = false;
     try {
-      await api('/api/time-logs', {
+      const res = await api('/api/time-logs', {
         method: 'POST',
         body: {
           type: logType,
@@ -1364,12 +1441,35 @@
           duration_seconds: duration,
           log_date: getTodayStr(),
           task_id: taskId,
+          session_key: sessionKey,
           notify: true
         }
       });
+      isDuplicate = Boolean(res?.duplicate);
+      if (!isDuplicate) {
+        playChime();
+        const doneTitle = finishedPhase === 'work' ? 'Hoàn thành phiên Pomodoro!' : 'Kết thúc giờ nghỉ!';
+        const doneMsg = finishedPhase === 'work' ? 'Hãy nghỉ ngơi một chút.' : 'Sẵn sàng quay lại tập trung nhé!';
+        showToast(doneTitle, 'success');
+        showBrowserNotification(doneTitle, doneMsg);
+      }
       await Promise.all([loadDashboard(), loadRecentLogs(), loadNotifications(false)]);
     } catch (e) {
       showToast(e.message, 'error');
+    }
+
+    // If another tab already switched to the next session, adopt its snapshot instead of generating a new key
+    if (isDuplicate) {
+      const key = getTimerStorageKey();
+      const raw = key ? localStorage.getItem(key) : null;
+      if (raw) {
+        try {
+          applyTimerSnapshot(JSON.parse(raw));
+          return;
+        } catch {
+          // Fall through
+        }
+      }
     }
 
     let nextPhase = 'work';
@@ -1378,7 +1478,8 @@
       nextPhase = (state.pomo.workSessionsDoneInCycle % 4 === 0) ? 'long' : 'short';
     }
 
-    resetPomodoroToPhase(nextPhase, true);
+    const nextSessionKey = `${sessionKey}_next`;
+    resetPomodoroToPhase(nextPhase, true, nextSessionKey);
     if (state.settings.pomodoro_auto_switch) {
       startPomodoro();
     }
@@ -1401,6 +1502,9 @@
 
   function startPomodoro() {
     if (state.pomo.status === 'running' && state.pomo.intervalId) return;
+    if (!state.pomo.sessionKey) {
+      state.pomo.sessionKey = generateSessionKey('pomo');
+    }
     state.pomo.status = 'running';
     state.pomo.endTimeMs = Date.now() + state.pomo.remainingSeconds * 1000;
     updatePomodoroUI();
@@ -1448,12 +1552,29 @@
     state.tracker.intervalId = setInterval(syncTrackerTick, 500);
   }
 
+  function resetTrackerToIdle() {
+    if (state.tracker.intervalId) {
+      clearInterval(state.tracker.intervalId);
+      state.tracker.intervalId = null;
+    }
+    state.tracker.status = 'idle';
+    state.tracker.elapsedSeconds = 0;
+    state.tracker.accumulatedSeconds = 0;
+    state.tracker.startedAtMs = null;
+    state.tracker.sessionKey = null;
+    updateTrackerUI();
+    persistTimerState();
+  }
+
   function startTracker() {
     if (state.tracker.status === 'running' && state.tracker.intervalId) return;
     if (state.tracker.status === 'idle') {
       state.tracker.type = $('trackerModeSelect').value;
       state.tracker.accumulatedSeconds = 0;
       state.tracker.elapsedSeconds = 0;
+      state.tracker.sessionKey = generateSessionKey('trk');
+    } else if (!state.tracker.sessionKey) {
+      state.tracker.sessionKey = generateSessionKey('trk');
     }
     state.tracker.startedAtMs = Date.now();
     state.tracker.status = 'running';
@@ -1476,43 +1597,57 @@
     persistTimerState();
   }
 
-  async function stopTracker() {
-    if (state.tracker.status === 'running') syncTrackerTick();
-    if (state.tracker.intervalId) {
-      clearInterval(state.tracker.intervalId);
-      state.tracker.intervalId = null;
-    }
-    const elapsed = state.tracker.elapsedSeconds;
+  async function saveTrackerDuration(durationSeconds) {
     const type = state.tracker.type;
     const taskId = $('trackerTaskSelect').value ? Number($('trackerTaskSelect').value) : null;
+    const sessionKey = state.tracker.sessionKey || generateSessionKey('trk');
 
-    state.tracker.status = 'idle';
-    state.tracker.elapsedSeconds = 0;
-    state.tracker.accumulatedSeconds = 0;
-    state.tracker.startedAtMs = null;
-    updateTrackerUI();
-    persistTimerState();
+    // Keep state paused until server confirms success so network/API failures never lose counted time (item 4)
+    const res = await api('/api/time-logs', {
+      method: 'POST',
+      body: {
+        type,
+        source: 'tracker',
+        duration_seconds: durationSeconds,
+        log_date: getTodayStr(),
+        task_id: taskId,
+        session_key: sessionKey
+      }
+    });
+    resetTrackerToIdle();
+    if (!res?.duplicate) {
+      showToast(`Đã lưu ${formatDuration(durationSeconds)} (${type === 'work' ? 'Làm việc' : 'Nghỉ'}).`);
+    }
+    await Promise.all([loadDashboard(), loadRecentLogs()]);
+  }
+
+  async function stopTracker() {
+    if (state.tracker.status === 'running') {
+      pauseTracker();
+    }
+    const elapsed = state.tracker.elapsedSeconds;
 
     if (elapsed < 1) {
+      resetTrackerToIdle();
       showToast('Phiên quá ngắn để lưu.', 'warning');
       return;
     }
 
+    // Item 4: If session exceeded 24 hours, ask user for real duration to save or let them discard
+    if (elapsed > 86400) {
+      $('overLimitError').classList.add('hidden');
+      $('overLimitMessage').textContent = `Đồng hồ đang ghi nhận ${formatDuration(elapsed)} (vượt quá giới hạn 24 giờ mỗi phiên). Hãy nhập thời lượng làm việc thực tế để lưu hoặc chọn bỏ phiên.`;
+      $('overLimitHours').value = '8';
+      $('overLimitMinutes').value = '0';
+      openModal('overLimitModal');
+      return;
+    }
+
     try {
-      await api('/api/time-logs', {
-        method: 'POST',
-        body: {
-          type,
-          source: 'tracker',
-          duration_seconds: elapsed,
-          log_date: getTodayStr(),
-          task_id: taskId
-        }
-      });
-      showToast(`Đã lưu ${formatDuration(elapsed)} (${type === 'work' ? 'Làm việc' : 'Nghỉ'}).`);
-      await Promise.all([loadDashboard(), loadRecentLogs()]);
+      await saveTrackerDuration(elapsed);
     } catch (e) {
-      showToast(e.message, 'error');
+      // Keep paused time intact on failure so user can retry!
+      showToast(`Không lưu được phiên: ${e.message}. Thời gian đã đếm vẫn được giữ nguyên.`, 'error');
     }
   }
 
@@ -1947,11 +2082,21 @@
     });
 
     $('logoutBtn').addEventListener('click', async () => {
+      // Item 8: Pause any running timer and save paused snapshot before logging out
+      let pausedAny = false;
+      if (state.pomo.status === 'running') {
+        pausePomodoro();
+        pausedAny = true;
+      }
+      if (state.tracker.status === 'running') {
+        pauseTracker();
+        pausedAny = true;
+      }
       try {
         await api('/api/auth/logout', { method: 'POST' });
       } finally {
         handleUnauthorized();
-        showToast('Đã đăng xuất.');
+        showToast(pausedAny ? 'Đã tạm dừng đồng hồ và đăng xuất.' : 'Đã đăng xuất.');
       }
     });
 
@@ -2150,7 +2295,8 @@
           state.pendingImportData = parsed;
           const tCount = Array.isArray(parsed) ? parsed.length : (Array.isArray(parsed.tasks) ? parsed.tasks.length : 0);
           const lCount = Array.isArray(parsed.time_logs) ? parsed.time_logs.length : 0;
-          $('importSummaryText').textContent = `File “${file.name}” chứa ${tCount} công việc và ${lCount} phiên thời gian.`;
+          const existingCount = state.dashboardData?.summary?.total_tasks ?? state.allTasksForSelect.length;
+          $('importSummaryText').textContent = `File “${file.name}” chứa ${tCount} công việc và ${lCount} phiên thời gian. (Hiện có ${existingCount} công việc trên hệ thống — nếu chọn Ghi đè sẽ xóa toàn bộ ${existingCount} công việc đó.)`;
           openModal('importModal');
         } catch {
           showToast('File JSON không hợp lệ hoặc bị lỗi định dạng.', 'error');
@@ -2479,7 +2625,45 @@
       }
     });
 
-    // B3: Re-sync wall-clock timers immediately when tab becomes visible after sleep/throttle
+    // Item 4: >24h tracker duration confirmation modal
+    $('overLimitForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = $('overLimitError');
+      errEl.classList.add('hidden');
+      const hours = Number($('overLimitHours').value) || 0;
+      const mins = Number($('overLimitMinutes').value) || 0;
+      const totalSec = Math.round(hours * 3600 + mins * 60);
+      if (totalSec < 1 || totalSec > 86400) {
+        errEl.textContent = 'Thời lượng thực tế phải từ 1 phút đến tối đa 24 giờ.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      try {
+        await saveTrackerDuration(totalSec);
+        closeModal('overLimitModal');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      }
+    });
+    $('overLimitDiscardBtn').addEventListener('click', () => {
+      resetTrackerToIdle();
+      closeModal('overLimitModal');
+      showToast('Đã bỏ phiên đếm giờ.', 'warning');
+    });
+
+    // Item 3: Synchronize timer start/pause/stop/reset/next-session across open browser tabs
+    window.addEventListener('storage', (e) => {
+      const key = getTimerStorageKey();
+      if (!key || e.key !== key || !e.newValue) return;
+      try {
+        applyTimerSnapshot(JSON.parse(e.newValue));
+      } catch {
+        // Ignore malformed snapshot
+      }
+    });
+
+    // Re-sync wall-clock timers immediately when tab becomes visible after sleep/throttle
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && state.user) {
         syncPomodoroTick();

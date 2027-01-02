@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
-const { getUserSettings } = require('../utils/helpers');
+const { getUserSettings, getLocalNowParts } = require('../utils/helpers');
 
 const router = express.Router();
 
@@ -18,6 +18,7 @@ router.get('/', requireAuth, (req, res) => {
 router.put('/', requireAuth, (req, res) => {
   const current = getUserSettings(req.user.id);
   const b = req.body || {};
+  const nowDatetime = getLocalNowParts().datetime;
 
   const next = {
     reminder_enabled: b.reminder_enabled !== undefined ? (b.reminder_enabled ? 1 : 0) : (current.reminder_enabled ? 1 : 0),
@@ -36,7 +37,7 @@ router.put('/', requireAuth, (req, res) => {
       pomodoro_work, pomodoro_short_break, pomodoro_long_break,
       pomodoro_auto_switch, pomodoro_sound, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       reminder_enabled = excluded.reminder_enabled,
       reminder_minutes = excluded.reminder_minutes,
@@ -46,7 +47,7 @@ router.put('/', requireAuth, (req, res) => {
       pomodoro_long_break = excluded.pomodoro_long_break,
       pomodoro_auto_switch = excluded.pomodoro_auto_switch,
       pomodoro_sound = excluded.pomodoro_sound,
-      updated_at = datetime('now', 'localtime')
+      updated_at = excluded.updated_at
   `).run(
     req.user.id,
     next.reminder_enabled,
@@ -56,7 +57,8 @@ router.put('/', requireAuth, (req, res) => {
     next.pomodoro_short_break,
     next.pomodoro_long_break,
     next.pomodoro_auto_switch,
-    next.pomodoro_sound
+    next.pomodoro_sound,
+    nowDatetime
   );
 
   return res.json({ settings: getUserSettings(req.user.id) });

@@ -138,9 +138,11 @@ router.post('/import', requireAuth, requireAdmin, (req, res) => {
     });
   }
 
-  // Prevent overwrite from wiping DB when input had tasks but none were valid
-  if (mode === 'overwrite' && tasksInput.length > 0 && normalizedTasks.length === 0) {
-    return res.status(400).json({ error: 'Không có công việc hợp lệ nào trong file để ghi đè. Đã hủy thao tác để bảo toàn dữ liệu.' });
+  // Item 5: Overwrite mode must contain at least one valid task so empty backup files never wipe data
+  if (mode === 'overwrite' && normalizedTasks.length === 0) {
+    return res.status(400).json({
+      error: 'Chế độ Ghi đè yêu cầu ít nhất 1 công việc hợp lệ trong file. Nếu muốn xóa toàn bộ dữ liệu, hãy dùng nút “Xóa dữ liệu”.'
+    });
   }
 
   const usersByEmail = new Map(
@@ -172,10 +174,10 @@ router.post('/import', requireAuth, requireAdmin, (req, res) => {
       WHERE title = ? AND start_date = ? AND end_date = ? AND start_time = ? AND end_time = ? AND assignee_id = ?
     `);
     const insertTask = db.prepare(`
-      INSERT INTO tasks (title, category, priority, status, start_date, end_date, start_time, end_time, note, created_by, assignee_id, completed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO tasks (title, category, priority, status, start_date, end_date, start_time, end_time, note, created_by, assignee_id, completed_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order) VALUES (?, ?, ?, ?)');
+    const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order, created_at) VALUES (?, ?, ?, ?, ?)');
 
     for (const t of normalizedTasks) {
       const assigneeId = resolveUserId(t.assigneeEmail, t.assigneeId, req.user.id);
@@ -193,7 +195,8 @@ router.post('/import', requireAuth, requireAdmin, (req, res) => {
       const info = insertTask.run(
         t.title, t.category, t.priority, t.status,
         t.startDate, t.endDate, t.startTime, t.endTime,
-        t.note, createdBy, assigneeId, t.completedAt
+        t.note, createdBy, assigneeId, t.completedAt,
+        nowDatetime, nowDatetime
       );
       const newTaskId = Number(info.lastInsertRowid);
       if (t.rawId) oldToNewTaskId.set(Number(t.rawId), newTaskId);
@@ -201,7 +204,7 @@ router.post('/import', requireAuth, requireAdmin, (req, res) => {
       t.subtasks.forEach((s, idx) => {
         const sTitle = String(s?.title || '').trim();
         if (sTitle) {
-          insertSub.run(newTaskId, sTitle, s?.is_done ? 1 : 0, idx);
+          insertSub.run(newTaskId, sTitle, s?.is_done ? 1 : 0, idx, nowDatetime);
         }
       });
       importedTasks += 1;

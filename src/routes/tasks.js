@@ -176,13 +176,14 @@ router.post('/', requireAuth, (req, res) => {
     assigneeId = candidate.id;
   }
 
-  const completedAt = data.status === 'done' ? getLocalNowParts().datetime : null;
+  const nowDatetime = getLocalNowParts().datetime;
+  const completedAt = data.status === 'done' ? nowDatetime : null;
   const subtasks = Array.isArray(req.body?.subtasks) ? req.body.subtasks : [];
 
   const createTx = db.transaction(() => {
     const info = db.prepare(`
-      INSERT INTO tasks (title, category, priority, status, start_date, end_date, start_time, end_time, note, created_by, assignee_id, completed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO tasks (title, category, priority, status, start_date, end_date, start_time, end_time, note, created_by, assignee_id, completed_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.title,
       data.category,
@@ -195,23 +196,25 @@ router.post('/', requireAuth, (req, res) => {
       data.note,
       req.user.id,
       assigneeId,
-      completedAt
+      completedAt,
+      nowDatetime,
+      nowDatetime
     );
 
     const taskId = info.lastInsertRowid;
-    const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order) VALUES (?, ?, ?, ?)');
+    const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order, created_at) VALUES (?, ?, ?, ?, ?)');
     subtasks.forEach((s, idx) => {
       const subTitle = String(s?.title || '').trim();
       if (subTitle) {
-        insertSub.run(taskId, subTitle, s?.is_done ? 1 : 0, idx);
+        insertSub.run(taskId, subTitle, s?.is_done ? 1 : 0, idx, nowDatetime);
       }
     });
 
     if (assigneeId !== req.user.id) {
       db.prepare(`
-        INSERT INTO notifications (user_id, task_id, type, title, message)
-        VALUES (?, ?, 'assigned', 'Công việc mới được giao', ?)
-      `).run(assigneeId, taskId, `${req.user.name} đã giao công việc “${data.title}” cho bạn (hạn ${data.end_time} ${data.end_date}).`);
+        INSERT INTO notifications (user_id, task_id, type, title, message, created_at)
+        VALUES (?, ?, 'assigned', 'Công việc mới được giao', ?, ?)
+      `).run(assigneeId, taskId, `${req.user.name} đã giao công việc “${data.title}” cho bạn (hạn ${data.end_time} ${data.end_date}).`, nowDatetime);
     }
 
     return taskId;
@@ -228,8 +231,42 @@ router.put('/:id', requireAuth, (req, res) => {
     return res.status(404).json({ error: 'Không tìm thấy công việc hoặc bạn không có quyền sửa.' });
   }
 
+  const isEditor = canDeleteTask(req.user, existing); // Admin or creator
   const { error, data } = validateTaskPayload(req.body || {}, existing);
   if (error) return res.status(400).json({ error });
+
+  // Item 6: Assignee (not Admin, not creator) can ONLY change status and toggle existing subtask completion
+  if (!isEditor) {
+    const triesToChangeDetails =
+      data.title !== existing.title ||
+      data.category !== existing.category ||
+      data.priority !== existing.priority ||
+      data.start_date !== existing.start_date ||
+      data.end_date !== existing.end_date ||
+      data.start_time !== existing.start_time ||
+      data.end_time !== existing.end_time ||
+      data.note !== existing.note ||
+      (req.body?.assignee_id !== undefined && Number(req.body.assignee_id) !== existing.assignee_id);
+
+    if (triesToChangeDetails) {
+      return res.status(403).json({
+        error: 'Người được giao chỉ có thể cập nhật trạng thái và đánh dấu công việc con.'
+      });
+    }
+
+    if (Array.isArray(req.body?.subtasks)) {
+      const existingSubs = db.prepare('SELECT id, title FROM subtasks WHERE task_id = ? ORDER BY sort_order ASC, id ASC').all(taskId);
+      const incomingSubs = req.body.subtasks.filter((s) => String(s?.title || '').trim());
+      if (incomingSubs.length !== existingSubs.length) {
+        return res.status(403).json({ error: 'Người được giao không được thêm hoặc xóa công việc con.' });
+      }
+      for (let i = 0; i < existingSubs.length; i += 1) {
+        if (String(incomingSubs[i].title).trim() !== existingSubs[i].title) {
+          return res.status(403).json({ error: 'Người được giao không được đổi tên công việc con.' });
+        }
+      }
+    }
+  }
 
   let assigneeId = existing.assignee_id;
   if (req.user.role === 'admin' && req.body?.assignee_id !== undefined) {
@@ -240,9 +277,10 @@ router.put('/:id', requireAuth, (req, res) => {
     assigneeId = candidate.id;
   }
 
+  const nowDatetime = getLocalNowParts().datetime;
   let completedAt = existing.completed_at;
   if (data.status === 'done' && existing.status !== 'done') {
-    completedAt = getLocalNowParts().datetime;
+    completedAt = nowDatetime;
   } else if (data.status !== 'done') {
     completedAt = null;
   }
@@ -253,7 +291,7 @@ router.put('/:id', requireAuth, (req, res) => {
       SET title = ?, category = ?, priority = ?, status = ?,
           start_date = ?, end_date = ?, start_time = ?, end_time = ?,
           note = ?, assignee_id = ?, completed_at = ?,
-          updated_at = datetime('now', 'localtime')
+          updated_at = ?
       WHERE id = ?
     `).run(
       data.title,
@@ -267,25 +305,35 @@ router.put('/:id', requireAuth, (req, res) => {
       data.note,
       assigneeId,
       completedAt,
+      nowDatetime,
       taskId
     );
 
     if (Array.isArray(req.body?.subtasks)) {
-      db.prepare('DELETE FROM subtasks WHERE task_id = ?').run(taskId);
-      const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order) VALUES (?, ?, ?, ?)');
-      req.body.subtasks.forEach((s, idx) => {
-        const subTitle = String(s?.title || '').trim();
-        if (subTitle) {
-          insertSub.run(taskId, subTitle, s?.is_done ? 1 : 0, idx);
-        }
-      });
+      if (isEditor) {
+        db.prepare('DELETE FROM subtasks WHERE task_id = ?').run(taskId);
+        const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order, created_at) VALUES (?, ?, ?, ?, ?)');
+        req.body.subtasks.forEach((s, idx) => {
+          const subTitle = String(s?.title || '').trim();
+          if (subTitle) {
+            insertSub.run(taskId, subTitle, s?.is_done ? 1 : 0, idx, nowDatetime);
+          }
+        });
+      } else {
+        const existingSubs = db.prepare('SELECT id FROM subtasks WHERE task_id = ? ORDER BY sort_order ASC, id ASC').all(taskId);
+        const incomingSubs = req.body.subtasks.filter((s) => String(s?.title || '').trim());
+        const updateSub = db.prepare('UPDATE subtasks SET is_done = ? WHERE id = ? AND task_id = ?');
+        existingSubs.forEach((sub, idx) => {
+          updateSub.run(incomingSubs[idx]?.is_done ? 1 : 0, sub.id, taskId);
+        });
+      }
     }
 
     if (assigneeId !== existing.assignee_id && assigneeId !== req.user.id) {
       db.prepare(`
-        INSERT INTO notifications (user_id, task_id, type, title, message)
-        VALUES (?, ?, 'assigned', 'Bạn được giao công việc', ?)
-      `).run(assigneeId, taskId, `${req.user.name} đã chuyển giao công việc “${data.title}” cho bạn.`);
+        INSERT INTO notifications (user_id, task_id, type, title, message, created_at)
+        VALUES (?, ?, 'assigned', 'Bạn được giao công việc', ?, ?)
+      `).run(assigneeId, taskId, `${req.user.name} đã chuyển giao công việc “${data.title}” cho bạn.`, nowDatetime);
     }
   });
 
@@ -304,17 +352,18 @@ router.patch('/:id/status', requireAuth, (req, res) => {
     return res.status(404).json({ error: 'Không tìm thấy công việc.' });
   }
 
+  const nowDatetime = getLocalNowParts().datetime;
   let completedAt = existing.completed_at;
   if (status === 'done' && existing.status !== 'done') {
-    completedAt = getLocalNowParts().datetime;
+    completedAt = nowDatetime;
   } else if (status !== 'done') {
     completedAt = null;
   }
 
   db.prepare(`
-    UPDATE tasks SET status = ?, completed_at = ?, updated_at = datetime('now', 'localtime')
+    UPDATE tasks SET status = ?, completed_at = ?, updated_at = ?
     WHERE id = ?
-  `).run(status, completedAt, taskId);
+  `).run(status, completedAt, nowDatetime, taskId);
 
   return res.json({ task: getTaskWithDetails(taskId) });
 });
@@ -339,12 +388,16 @@ router.post('/:id/subtasks', requireAuth, (req, res) => {
   if (!existing || !canAccessTask(req.user, existing)) {
     return res.status(404).json({ error: 'Không tìm thấy công việc.' });
   }
+  if (!canDeleteTask(req.user, existing)) {
+    return res.status(403).json({ error: 'Chỉ người tạo công việc hoặc Admin mới được thêm công việc con.' });
+  }
   const title = String(req.body?.title || '').trim();
   if (!title) {
     return res.status(400).json({ error: 'Tên công việc con không được để trống.' });
   }
+  const nowDatetime = getLocalNowParts().datetime;
   const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM subtasks WHERE task_id = ?').get(taskId).m;
-  const info = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order) VALUES (?, ?, 0, ?)').run(taskId, title, maxOrder + 1);
+  const info = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order, created_at) VALUES (?, ?, 0, ?, ?)').run(taskId, title, maxOrder + 1, nowDatetime);
   return res.status(201).json({
     subtask: { id: info.lastInsertRowid, task_id: taskId, title, is_done: false, sort_order: maxOrder + 1 }
   });
@@ -361,6 +414,9 @@ router.patch('/:id/subtasks/:subId', requireAuth, (req, res) => {
   if (!sub) {
     return res.status(404).json({ error: 'Không tìm thấy công việc con.' });
   }
+  if (!canDeleteTask(req.user, existing) && req.body?.title !== undefined && String(req.body.title).trim() !== sub.title) {
+    return res.status(403).json({ error: 'Người được giao không được đổi tên công việc con.' });
+  }
   const isDone = req.body?.is_done !== undefined ? (req.body.is_done ? 1 : 0) : sub.is_done;
   const title = req.body?.title !== undefined ? String(req.body.title).trim() || sub.title : sub.title;
   db.prepare('UPDATE subtasks SET is_done = ?, title = ? WHERE id = ?').run(isDone, title, subId);
@@ -373,6 +429,9 @@ router.delete('/:id/subtasks/:subId', requireAuth, (req, res) => {
   const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
   if (!existing || !canAccessTask(req.user, existing)) {
     return res.status(404).json({ error: 'Không tìm thấy công việc.' });
+  }
+  if (!canDeleteTask(req.user, existing)) {
+    return res.status(403).json({ error: 'Chỉ người tạo công việc hoặc Admin mới được xóa công việc con.' });
   }
   db.prepare('DELETE FROM subtasks WHERE id = ? AND task_id = ?').run(subId, taskId);
   return res.json({ task: getTaskWithDetails(taskId) });
