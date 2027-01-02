@@ -1,3 +1,4 @@
+const net = require('net');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
@@ -14,6 +15,14 @@ const REGISTER_MAX_ATTEMPTS = 20;
 
 const loginAttempts = new Map();
 const registerAttempts = new Map();
+
+// Render sits behind Cloudflare, which overwrites CF-Connecting-IP with the visitor's address.
+// Elsewhere the header is ignored because a client could forge it.
+function clientIp(req) {
+  const cf = req.headers['cf-connecting-ip'];
+  if (process.env.RENDER && typeof cf === 'string' && net.isIP(cf)) return cf;
+  return req.ip || 'unknown';
+}
 
 function pruneOldEntries(store, windowMs) {
   const now = Date.now();
@@ -44,7 +53,7 @@ function recordAttempt(store, key, windowMs) {
 
 router.post('/register', (req, res) => {
   pruneOldEntries(registerAttempts, REGISTER_WINDOW_MS);
-  const ipKey = `ip:${req.ip || 'unknown'}`;
+  const ipKey = `ip:${clientIp(req)}`;
   const regState = getRateState(registerAttempts, ipKey, REGISTER_WINDOW_MS);
   if (regState.count >= REGISTER_MAX_ATTEMPTS) {
     res.setHeader('Retry-After', String(regState.resetInSec));
@@ -94,8 +103,8 @@ router.post('/login', (req, res) => {
   pruneOldEntries(loginAttempts, LOGIN_WINDOW_MS);
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
-  const ipKey = `ip:${req.ip || 'unknown'}`;
-  const pairKey = `ip_email:${req.ip || 'unknown'}:${email}`;
+  const ipKey = `ip:${clientIp(req)}`;
+  const pairKey = `ip_email:${clientIp(req)}:${email}`;
 
   const ipState = getRateState(loginAttempts, ipKey, LOGIN_WINDOW_MS);
   const pairState = getRateState(loginAttempts, pairKey, LOGIN_WINDOW_MS);

@@ -35,6 +35,13 @@ function canDeleteTask(user, task) {
   return task.created_by === user.id;
 }
 
+// Assigned by someone else: only status and subtask ticks may change
+function isAssigneeOnly(user, task) {
+  return user.role !== 'admin' && task.created_by !== user.id;
+}
+
+const ASSIGNEE_ONLY_ERROR = 'Bạn là người được giao: chỉ được đổi trạng thái và đánh dấu công việc con.';
+
 function validateTaskPayload(body, existing = null) {
   const title = String(body.title ?? existing?.title ?? '').trim();
   const category = String(body.category ?? existing?.category ?? '').trim();
@@ -231,6 +238,19 @@ router.put('/:id', requireAuth, (req, res) => {
   const { error, data } = validateTaskPayload(req.body || {}, existing);
   if (error) return res.status(400).json({ error });
 
+  const restricted = isAssigneeOnly(req.user, existing);
+  const currentSubs = db.prepare('SELECT id, title FROM subtasks WHERE task_id = ? ORDER BY sort_order, id').all(taskId);
+  if (restricted) {
+    const clean = (v) => String(v ?? '').replace(/\r\n/g, '\n').trim();
+    const locked = ['title', 'category', 'priority', 'start_date', 'end_date', 'start_time', 'end_time', 'note'];
+    const subs = req.body?.subtasks;
+    const subsChanged = Array.isArray(subs) && (subs.length !== currentSubs.length
+      || subs.some((s, i) => clean(s?.title) !== clean(currentSubs[i].title)));
+    if (subsChanged || locked.some((f) => clean(data[f]) !== clean(existing[f]))) {
+      return res.status(403).json({ error: ASSIGNEE_ONLY_ERROR });
+    }
+  }
+
   let assigneeId = existing.assignee_id;
   if (req.user.role === 'admin' && req.body?.assignee_id !== undefined) {
     const candidate = db.prepare('SELECT id FROM users WHERE id = ?').get(Number(req.body.assignee_id));
@@ -270,7 +290,12 @@ router.put('/:id', requireAuth, (req, res) => {
       taskId
     );
 
-    if (Array.isArray(req.body?.subtasks)) {
+    if (restricted) {
+      if (Array.isArray(req.body?.subtasks)) {
+        const tick = db.prepare('UPDATE subtasks SET is_done = ? WHERE id = ?');
+        req.body.subtasks.forEach((s, i) => tick.run(s?.is_done ? 1 : 0, currentSubs[i].id));
+      }
+    } else if (Array.isArray(req.body?.subtasks)) {
       db.prepare('DELETE FROM subtasks WHERE task_id = ?').run(taskId);
       const insertSub = db.prepare('INSERT INTO subtasks (task_id, title, is_done, sort_order) VALUES (?, ?, ?, ?)');
       req.body.subtasks.forEach((s, idx) => {
@@ -339,6 +364,9 @@ router.post('/:id/subtasks', requireAuth, (req, res) => {
   if (!existing || !canAccessTask(req.user, existing)) {
     return res.status(404).json({ error: 'Không tìm thấy công việc.' });
   }
+  if (isAssigneeOnly(req.user, existing)) {
+    return res.status(403).json({ error: ASSIGNEE_ONLY_ERROR });
+  }
   const title = String(req.body?.title || '').trim();
   if (!title) {
     return res.status(400).json({ error: 'Tên công việc con không được để trống.' });
@@ -362,7 +390,9 @@ router.patch('/:id/subtasks/:subId', requireAuth, (req, res) => {
     return res.status(404).json({ error: 'Không tìm thấy công việc con.' });
   }
   const isDone = req.body?.is_done !== undefined ? (req.body.is_done ? 1 : 0) : sub.is_done;
-  const title = req.body?.title !== undefined ? String(req.body.title).trim() || sub.title : sub.title;
+  const title = req.body?.title !== undefined && !isAssigneeOnly(req.user, existing)
+    ? String(req.body.title).trim() || sub.title
+    : sub.title;
   db.prepare('UPDATE subtasks SET is_done = ?, title = ? WHERE id = ?').run(isDone, title, subId);
   return res.json({ task: getTaskWithDetails(taskId) });
 });
@@ -373,6 +403,9 @@ router.delete('/:id/subtasks/:subId', requireAuth, (req, res) => {
   const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
   if (!existing || !canAccessTask(req.user, existing)) {
     return res.status(404).json({ error: 'Không tìm thấy công việc.' });
+  }
+  if (isAssigneeOnly(req.user, existing)) {
+    return res.status(403).json({ error: ASSIGNEE_ONLY_ERROR });
   }
   db.prepare('DELETE FROM subtasks WHERE id = ? AND task_id = ?').run(subId, taskId);
   return res.json({ task: getTaskWithDetails(taskId) });

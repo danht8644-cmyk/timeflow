@@ -53,6 +53,12 @@ router.post('/', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Thời lượng phiên làm việc không hợp lệ.' });
   }
 
+  const clientId = typeof req.body?.client_id === 'string' ? req.body.client_id.slice(0, 80) || null : null;
+  if (clientId) {
+    const saved = db.prepare('SELECT * FROM time_logs WHERE user_id = ? AND client_id = ?').get(req.user.id, clientId);
+    if (saved) return res.json({ log: saved, duplicate: true });
+  }
+
   let taskId = null;
   let taskTitle = null;
   if (req.body?.task_id) {
@@ -68,9 +74,9 @@ router.post('/', requireAuth, (req, res) => {
   }
 
   const info = db.prepare(`
-    INSERT INTO time_logs (user_id, task_id, type, source, duration_seconds, log_date, note)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(req.user.id, taskId, type, source, durationSeconds, logDate, note);
+    INSERT INTO time_logs (user_id, task_id, type, source, duration_seconds, log_date, note, client_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(req.user.id, taskId, type, source, durationSeconds, logDate, note, clientId);
 
   if (source === 'pomodoro' && createNotification) {
     const mins = Math.max(1, Math.round(durationSeconds / 60));

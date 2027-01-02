@@ -138,8 +138,8 @@ router.post('/import', requireAuth, requireAdmin, (req, res) => {
     });
   }
 
-  // Prevent overwrite from wiping DB when input had tasks but none were valid
-  if (mode === 'overwrite' && tasksInput.length > 0 && normalizedTasks.length === 0) {
+  // Overwrite deletes everything, so it needs at least one valid task in the file
+  if (mode === 'overwrite' && normalizedTasks.length === 0) {
     return res.status(400).json({ error: 'Không có công việc hợp lệ nào trong file để ghi đè. Đã hủy thao tác để bảo toàn dữ liệu.' });
   }
 

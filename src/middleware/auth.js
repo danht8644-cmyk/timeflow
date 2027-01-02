@@ -3,9 +3,11 @@ const config = require('../config');
 const db = require('../db');
 const { sanitizeUser } = require('../utils/helpers');
 
+const INSTANCE_ID = db.prepare("SELECT value FROM app_meta WHERE key = 'instance_id'").get().value;
+
 function setAuthCookie(res, user) {
   const token = jwt.sign(
-    { sub: user.id, role: user.role, tv: Number(user.token_version || 0) },
+    { sub: user.id, role: user.role, tv: Number(user.token_version || 0), iid: INSTANCE_ID },
     config.jwtSecret,
     { expiresIn: config.jwtExpiresIn }
   );
@@ -33,6 +35,10 @@ function requireAuth(req, res, next) {
 
   try {
     const payload = jwt.verify(token, config.jwtSecret);
+    if (payload.iid !== INSTANCE_ID) {
+      clearAuthCookie(res);
+      return res.status(401).json({ error: 'Phiên đăng nhập không còn hợp lệ, vui lòng đăng nhập lại.' });
+    }
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub);
     if (!user) {
       clearAuthCookie(res);

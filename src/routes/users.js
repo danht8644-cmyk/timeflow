@@ -1,7 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin, setAuthCookie } = require('../middleware/auth');
 const { isValidEmail, sanitizeUser } = require('../utils/helpers');
 
 const router = express.Router();
@@ -116,6 +116,7 @@ router.put('/:id', requireAuth, requireAdmin, (req, res) => {
   }
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  if (newPassword && userId === req.user.id) setAuthCookie(res, updated);
   return res.json({ user: sanitizeUser(updated) });
 });
 

@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
@@ -120,19 +121,38 @@ function initDb() {
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_notifications_dismissed ON notifications(user_id, is_dismissed, is_read);');
 
+  // One saved record per timer session, even if several tabs report it
+  const logCols = new Set(db.prepare('PRAGMA table_info(time_logs)').all().map((c) => c.name));
+  if (!logCols.has('client_id')) {
+    db.exec('ALTER TABLE time_logs ADD COLUMN client_id TEXT;');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_time_logs_client ON time_logs(user_id, client_id) WHERE client_id IS NOT NULL;');
+
+  // Random id of this database: tokens issued for an older (wiped) database are rejected
+  db.exec('CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
+  db.prepare("INSERT OR IGNORE INTO app_meta (key, value) VALUES ('instance_id', ?)").run(crypto.randomUUID());
+
   const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
   if (userCount === 0) {
-    const hash = bcrypt.hashSync(config.defaultAdmin.password, 10);
+    const admin = config.resolveDefaultAdminPassword();
+    const hash = bcrypt.hashSync(admin.password, 10);
     const info = db.prepare(`
       INSERT INTO users (name, email, password_hash, role, is_active, token_version)
       VALUES (?, ?, ?, 'admin', 1, 0)
     `).run(config.defaultAdmin.name, config.defaultAdmin.email, hash);
 
     db.prepare(`INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)`).run(info.lastInsertRowid);
-    if (config.defaultAdmin.passwordGenerated && config.defaultAdmin.passwordFile) {
-      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}). Mật khẩu khởi tạo được lưu tại: ${config.defaultAdmin.passwordFile}`);
+    if (admin.generated) {
+      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}). Mật khẩu khởi tạo được lưu tại: ${admin.passwordFile}`);
     } else {
-      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}) theo DEFAULT_ADMIN_PASSWORD trong .env.`);
+      console.log(`[TimeFlow Init] Đã tạo Admin (${config.defaultAdmin.email}) theo DEFAULT_ADMIN_PASSWORD trong biến môi trường.`);
+    }
+  } else {
+    const admins = db.prepare("SELECT email, password_hash FROM users WHERE role = 'admin'").all();
+    for (const a of admins) {
+      if (bcrypt.compareSync('Admin@123456', a.password_hash)) {
+        console.warn(`[TimeFlow Warning] Tài khoản ${a.email} vẫn dùng mật khẩu mặc định. Hãy đổi mật khẩu ngay trong mục Hồ sơ.`);
+      }
     }
   }
 }

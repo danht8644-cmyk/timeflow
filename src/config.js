@@ -22,6 +22,10 @@ const KNOWN_PLACEHOLDER_SECRETS = new Set([
 
 const isProd = process.env.NODE_ENV === 'production';
 
+// Make Date and SQLite datetime('now','localtime') use the app time zone, even on UTC servers
+const appTimeZone = resolveTimeZone();
+process.env.TZ = appTimeZone;
+
 function resolveJwtSecret() {
   const envSecret = (process.env.JWT_SECRET || '').trim();
   const lower = envSecret.toLowerCase();
@@ -76,7 +80,7 @@ function resolveDefaultAdminPassword() {
 }
 
 function resolveTimeZone() {
-  const candidate = (process.env.APP_TZ || process.env.TZ || 'Asia/Ho_Chi_Minh').trim();
+  const candidate = (process.env.APP_TZ || 'Asia/Ho_Chi_Minh').trim();
   try {
     Intl.DateTimeFormat('en-CA', { timeZone: candidate }).format(new Date());
     return candidate;
@@ -85,24 +89,21 @@ function resolveTimeZone() {
   }
 }
 
-const adminPasswordInfo = resolveDefaultAdminPassword();
-
 module.exports = {
   port: Number(process.env.PORT) || 3000,
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd,
-  appTimeZone: resolveTimeZone(),
+  appTimeZone,
   jwtSecret: resolveJwtSecret(),
   jwtExpiresIn: '7d',
   cookieName: 'timeflow_token',
   dbPath: process.env.DB_PATH
     ? path.resolve(rootDir, process.env.DB_PATH)
     : path.join(dataDir, 'timeflow.db'),
+  // Called only when the database has no users yet
+  resolveDefaultAdminPassword,
   defaultAdmin: {
     name: process.env.DEFAULT_ADMIN_NAME || 'Admin User',
-    email: (process.env.DEFAULT_ADMIN_EMAIL || 'admin@timeflow.vn').toLowerCase(),
-    password: adminPasswordInfo.password,
-    passwordGenerated: adminPasswordInfo.generated,
-    passwordFile: adminPasswordInfo.passwordFile
+    email: (process.env.DEFAULT_ADMIN_EMAIL || 'admin@timeflow.vn').toLowerCase()
   }
 };
